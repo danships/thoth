@@ -4,19 +4,42 @@ import { dragHandleOnto } from '../utils/drag-and-drop';
 
 const pagePath = (id: string) => `/${SEED.workspace.slug}/pages/${id}`;
 
-test('a parent with Markdown opens on Contents and still lists its children', async ({ page }) => {
-  const path = pagePath(SEED.pages.root.id);
-  await page.goto(path);
-  await expect(page.getByRole('tab', { name: 'Contents', selected: true })).toBeVisible();
-  await expect(page).toHaveURL(path);
-  await expect(page).toHaveTitle(`${SEED.pages.root.name} - Contents :: Thoth`);
-  const subPagesTab = page.getByRole('tab', { name: 'Sub Pages' });
-  await expect(subPagesTab).toBeVisible();
+test('a parent with Markdown opens on Contents and still lists its children', async ({ page, request }) => {
+  const parentName = 'E2E Markdown Parent';
+  const childName = 'E2E Markdown Parent Child';
+  // The shared root can acquire saved views from other specs. Nest a dedicated parent to keep
+  // this test's default independent of those views and avoid changing the root-page recency list.
+  const parentResponse = await request.post('/api/v1/pages', {
+    data: { name: parentName, parentId: SEED.pages.root.id },
+  });
+  await expect(parentResponse).toBeOK();
+  const { data: parent } = await parentResponse.json();
 
-  await subPagesTab.click();
-  await expect(
-    page.getByRole('tabpanel', { name: 'Sub Pages' }).getByRole('link', { name: SEED.pages.child.name })
-  ).toBeVisible();
+  try {
+    const contentResponse = await request.post(`/api/v1/pages/${parent.id}/content`, {
+      data: { content: '# Markdown parent content' },
+    });
+    await expect(contentResponse).toBeOK();
+    const childResponse = await request.post('/api/v1/pages', {
+      data: { name: childName, parentId: parent.id },
+    });
+    await expect(childResponse).toBeOK();
+
+    const path = pagePath(parent.id);
+    await page.goto(path);
+    await expect(page.getByRole('tab', { name: 'Contents', selected: true })).toBeVisible();
+    await expect(page).toHaveURL(path);
+    await expect(page).toHaveTitle(`${parentName} - Contents :: Thoth`);
+    const subPagesTab = page.getByRole('tab', { name: 'Sub Pages' });
+    await expect(subPagesTab).toBeVisible();
+
+    await subPagesTab.click();
+    await expect(
+      page.getByRole('tabpanel', { name: 'Sub Pages' }).getByRole('link', { name: childName })
+    ).toBeVisible();
+  } finally {
+    await expect(await request.delete(`/api/v1/pages/${parent.id}`)).toBeOK();
+  }
 });
 
 test('child and parent links select their entry defaults across cached navigation and history', async ({ page }) => {
