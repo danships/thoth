@@ -30,3 +30,9 @@ overrides:
   source-map-js@<1.2.2: '^1.2.2'
   minimatch@>=10.0.0 <11.0.1: '^11.0.3'
   glob@>=13.0.0 <14.0.2: '^14.0.3'
+  ws@>=8.0.0 <8.23.0: '8.23.0'
+  protobufjs@>=7.0.0 <7.6.6: '7.6.6'
+  # Cheerio's selector packages still request css-what 6. Keep the compatibility
+  # override scoped to those two edges until Cheerio ships a patched chain.
+  cheerio-select@2.1.0>css-what: '8.1.0'
+  css-select@5.2.2>css-what: '8.1.0'
