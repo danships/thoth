@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 
 /**
  * Sets `document.title` for client components, which (unlike server components/layouts) can't
@@ -12,10 +12,23 @@ import { useEffect } from 'react';
  * previous/default title in place rather than flashing an empty one.
  */
 export function useDocumentTitle(title: string | undefined): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!title) {
       return;
     }
-    document.title = `${title} :: Thoth`;
+
+    const formattedTitle = `${title} :: Thoth`;
+    const syncTitle = () => {
+      if (document.title !== formattedTitle) {
+        document.title = formattedTitle;
+      }
+    };
+
+    // Next.js can stream route metadata after the client title is set, including when a
+    // query-only replacement leaves the resolved title unchanged.
+    syncTitle();
+    const observer = new MutationObserver(syncTitle);
+    observer.observe(document.head, { childList: true, characterData: true, subtree: true });
+    return () => observer.disconnect();
   }, [title]);
 }
