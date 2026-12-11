@@ -23,7 +23,7 @@
     "@thoth/shared": "workspace:*",
     "@thoth/storage": "workspace:*",
     "envalid": "^8.2.0",
-    "protobufjs": "^8.7.2",
+    "protobufjs": "^8.8.0",
     "vectra": "^0.15.0",
     "web-push": "^3.6.7",
     "winston": "^3.19.0",

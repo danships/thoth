@@ -82,6 +82,13 @@ Root `package.json` scripts delegate to workspace packages via `pnpm --filter <p
 
 ## Testing & Quality
 
+- If a feature PR fails the production dependency audit, rerun
+  `pnpm audit --audit-level moderate --prod` on current `origin/main` with the pinned pnpm version.
+  If the same advisories reproduce there, check for an existing fix and promptly open a separate PR
+  against `main` for the smallest compatible updates. Verify the audit and frozen install, and run
+  the affected quality and runtime checks. Keep the feature PR separate and leave the audit gate in
+  place. After the approved dependency fix lands, update the feature branch from `main` and rerun
+  its audit and checks before resuming review.
 - Only commit changes when explicitly requested by the user
 - Never add custom patches (e.g. via `pnpm patch`/`patches/*.patch`) to work around a broken
   ESLint rule or dependency incompatibility. Instead, disable the offending rule (or fix the
