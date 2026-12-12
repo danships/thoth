@@ -6,13 +6,15 @@ import { appToAccessGrant, type AccessGrant } from './access-grant';
 import { toAppOwnerId, verifyApiKey } from '@/lib/database/app-service';
 import { getApiKeyRepository } from '@/lib/database';
 
-export type ApiKeySession = {
-  user: User;
+export type ContentAccessActor = {
+  user: Pick<User, 'id'>;
   appContext?: {
     appId: string;
     accessGrant: AccessGrant;
   };
 };
+
+export type ApiKeySession = ContentAccessActor & { user: User };
 
 /**
  * Cookie-only session lookup — the original behaviour of `getSession()` before bearer-token

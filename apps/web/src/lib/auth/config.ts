@@ -12,6 +12,7 @@ import { getEnvironment } from '../environment';
 import { resolveAppUrl } from '../environment/app-url';
 import { slugify } from '../utils/slug';
 import { pickRandomNerdySuffix } from '../utils/nerdy-slug';
+import { getPagesOAuthSettings, pagesOAuthPlugins } from './pages-oauth';
 
 let authInstance: Auth<BetterAuthOptions> | null = null;
 
@@ -50,6 +51,9 @@ async function initializeAuth() {
     // Explicitly configured rather than relying on better-auth's implicit request-header
     // inference, which is unsafe in production (trusts a potentially spoofed `Host` header).
     const appUrl = resolveAppUrl(environment);
+    const pagesOAuth = getPagesOAuthSettings(environment);
+    const oauthPlugins = pagesOAuth ? pagesOAuthPlugins(pagesOAuth) : [];
+    const disabledPaths = pagesOAuth ? ['/token', '/oauth2/create-client'] : [];
 
     const databaseHooks = {
       user: {
@@ -83,6 +87,7 @@ async function initializeAuth() {
           cookiePrefix: 'thoth-auth',
         },
         plugins: [
+          ...oauthPlugins,
           genericOAuth({
             config: [
               {
@@ -99,6 +104,7 @@ async function initializeAuth() {
         baseURL: appUrl,
         trustedOrigins: [appUrl],
         secret: environment.BETTER_AUTH_SECRET,
+        disabledPaths,
         hooks: {},
         databaseHooks,
       }) as unknown as Auth<BetterAuthOptions>;
@@ -112,6 +118,8 @@ async function initializeAuth() {
         emailAndPassword: {
           enabled: true,
         },
+        plugins: [...oauthPlugins],
+        disabledPaths,
         baseURL: appUrl,
         trustedOrigins: [appUrl],
         secret: environment.BETTER_AUTH_SECRET,
@@ -131,4 +139,15 @@ export async function getAuth(outsideRequest = false) {
     await connection();
   }
   return await initializeAuth();
+}
+
+export async function getPagesOAuthAuth(outsideRequest = false) {
+  const settings = getPagesOAuthSettings(await getEnvironment());
+  if (!settings) return null;
+  const auth = await getAuth(outsideRequest);
+  // Both login modes install these same plugins whenever Pages MCP is enabled.
+  return {
+    settings,
+    auth: auth as unknown as Auth<BetterAuthOptions & { plugins: [ReturnType<typeof pagesOAuthPlugins>[1]] }>,
+  };
 }

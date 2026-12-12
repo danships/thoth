@@ -1,3 +1,5 @@
+import type { Pool, RowDataPacket } from 'mysql2/promise';
+
 /**
  * These migrations are generated using the better-auth CLI.
  * ```
@@ -30,3 +32,25 @@ create index if not exists \`session_userId_idx\` on \`session\` (\`userId\`);
 create index if not exists \`account_userId_idx\` on \`account\` (\`userId\`);
 create index if not exists \`verification_identifier_idx\` on \`verification\` (\`identifier\`);
 `;
+
+export async function runMySqlAuthMigration(pool: Pool, sql: string): Promise<void> {
+  for (const statement of sql
+    .split(';')
+    .map((part) => part.trim())
+    .filter(Boolean)) {
+    // MySQL lacks CREATE INDEX IF NOT EXISTS. Keep the migration retryable after a
+    // partial run, including on installations already migrated using MariaDB.
+    const index = /^(create (?:unique )?index) if not exists (`[^`]+`) on (`[^`]+`)(.+)$/i.exec(statement);
+    if (!index) {
+      await pool.query(statement);
+      continue;
+    }
+    const indexName = index[2]!;
+    const tableName = index[3]!;
+    const [existing] = await pool.query<RowDataPacket[]>('SHOW INDEX FROM ?? WHERE Key_name = ?', [
+      tableName.slice(1, -1),
+      indexName.slice(1, -1),
+    ]);
+    if (existing.length === 0) await pool.query(`${index[1]} ${indexName} on ${tableName}${index[4]}`);
+  }
+}

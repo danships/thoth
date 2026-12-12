@@ -1,9 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getSessionOrApiKey } from '@/lib/auth/session';
-import { assertGrantAllowsContainerForSession } from '@/lib/auth/access-grant';
-import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
 import { HttpError } from '@/lib/errors/http-error';
+import { readPageContent } from '@/lib/api/server/read-page-content';
 import { getLogger } from '@/lib/logger';
 
 /**
@@ -25,11 +24,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const session = await getSessionOrApiKey(request);
     const { id } = await params;
 
-    const page = await pageRetriever.retrievePage(id, session.user.id);
-    await assertGrantAllowsContainerForSession(session, page);
-
-    const content = 'content' in page ? (page.content ?? '') : '';
-
+    const { content } = await readPageContent({ params: { id } }, session);
     return new NextResponse(content, {
       status: 200,
       headers: { 'Content-Type': 'text/markdown; charset=utf-8' },

@@ -124,8 +124,9 @@ describe('queryWorkspaceSearchResults', () => {
       getLogger: vi.fn().mockResolvedValue(logger),
     }));
 
-    const routeModule = await import('@/app/api/v1/search/route');
-    return { ...routeModule, logger, searchWorkspace, assertContentAccess };
+    const { queryWorkspaceSearchResults } = await import('@/lib/api/server/search-workspace');
+    const { GET } = await import('@/app/api/v1/search/route');
+    return { GET, queryWorkspaceSearchResults, logger, searchWorkspace, assertContentAccess };
   }
 
   test('returns matched authorized pages, excluding only deleted and denied pages', async () => {

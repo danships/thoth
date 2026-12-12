@@ -15,19 +15,13 @@ import {
   GetPageContentResponse,
 } from '@/types/api/endpoints/get-page-content';
 import { setPageContentBodySchema, setPageContentParametersSchema } from '@/types/api/endpoints/set-page-content';
+import { readPageContent } from '@/lib/api/server/read-page-content';
 
 export const GET = apiRoute<GetPageContentResponse, undefined, GetPageContentParameters>(
   {
     expectedParamsSchema: getPageContentParametersSchema,
   },
-  async ({ params }, session): Promise<GetPageContentResponse> => {
-    const page = await pageRetriever.retrievePage(params.id, session.user.id);
-    await assertGrantAllowsContainerForSession(session, page);
-
-    return {
-      content: 'content' in page ? (page.content ?? '') : '',
-    };
-  }
+  readPageContent
 );
 
 export const POST = apiRoute(

@@ -39,6 +39,8 @@ const environmentSchema = {
   // for local development. Must stay a runtime-only server var (never `NEXT_PUBLIC_*`), since
   // the same built Docker image is deployed at several different URLs.
   APP_URL: url({ default: undefined }),
+  PAGES_MCP_ENABLED: bool({ default: false }),
+  PAGES_MCP_CLIENT_METADATA_URLS: str({ default: '' }),
   // THOTH-071 Web Push. `apps/web` only ever needs the *public* VAPID key (returned by
   // `GET /notifications/push-config` so the client can register a Push subscription with the
   // browser). The private key lives only in `apps/jobs`. Both processes fall back to reading

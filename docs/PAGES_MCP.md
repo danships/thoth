@@ -1,0 +1,44 @@
+# Read-only Pages MCP
+
+Thoth serves Pages MCP at `https://your-thoth.example/api/mcp`. It supports the **2026-07-28** MCP protocol using stateless Streamable HTTP POSTs. Configure the client for that protocol version and OAuth authorization code with S256 PKCE. Use the complete MCP URL as the OAuth `resource` and request `pages:read`.
+
+## Deploy and connect
+
+1. Back up the database and run the existing deployment migration, `pnpm db:migrate`, before starting the new web process. The additive `pages-oauth-tables` migration installs the Better Auth signing-key and OAuth tables on SQLite and MySQL. The normal Docker startup migration runs it as well.
+2. Set `APP_URL` to the canonical public Thoth origin and set `PAGES_MCP_ENABLED=true` on the web process. Use HTTPS for a deployed instance. Local development can use a loopback HTTP URL. With Better Auth 1.7.15, the web process must be able to reach its canonical `APP_URL/api/auth/jwks` URL to verify tokens.
+3. Configure an approved client using one of the methods below. Use the client's exact redirect URI. Open the client's authorization link, sign in to Thoth, and approve **Allow read access**. Browser clients running on another origin can connect through their own server-side MCP transport.
+
+- **Client ID Metadata Document (CIMD).** Set `PAGES_MCP_CLIENT_METADATA_URLS` to a comma-separated list of exact HTTPS metadata document URLs. Configure the MCP client to use its URL as `client_id` and the MCP 2026-07-28 CIMD profile. The document must specify `client_name` and its `redirect_uris`. Use `token_endpoint_auth_method: "none"`. The service fetches only listed URLs using the official Node transport, which pins public DNS results and rejects redirects. HTTPS callbacks must be on the document's origin, and native loopback callbacks are supported.
+- **Pre-registered public client.** From the deployment checkout, use the same `DB`, `APP_URL`, `BETTER_AUTH_SECRET`, and Pages MCP settings as the web process. A platform administrator can pass their current Thoth session cookie (`name=value`) on stdin to `pnpm --filter @thoth/web exec tsx scripts/register-pages-mcp-client.ts "My MCP client" "http://127.0.0.1:53217/callback"`. Configure the returned `clientId` in the client. Thoth registers a public authorization-code client that requires PKCE and consent.
+
+Resource discovery is available at `/.well-known/oauth-protected-resource/api/mcp`. It points to the authorization server, whose discovery document is at `/.well-known/oauth-authorization-server/api/auth`. The issuer is `${APP_URL}/api/auth`. Clients supporting only the legacy 2025 session protocol or dynamic registration require an updated OAuth-capable transport or an approved pre-registered client with 2026-07-28 support. Credentials login and OIDC continue to establish regular web sessions.
+
+OAuth access tokens expire after ten minutes and require an active authorizing session, approved client, and recorded consent. Signing out ends the authorizing session. Workspace membership and page grants are checked live on every tool call. Remove a CIMD URL from the allowlist and restart the web process to block that client. An operator can also disable a registered client or revoke a consent in Better Auth's client and consent store. A client starts another authorization-code flow when it needs a fresh token.
+
+## Endpoint coverage
+
+Paths below are relative to `/api/v1` unless specified. JSON tools preserve REST's `{ data }` payload and pagination fields. `get_page_markdown` returns the literal Markdown body as text. Use the tool schema's parameters, including the REST string form for `recent` and `favorited`.
+
+| REST endpoint                                                   | MCP tool               | Effective input and output                                                                                                                                                          |
+| --------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /pages`                                                    | `list_pages`           | Parent or data source, per-user favorites and recent pages, saved view, values flag, inline JSON filters and sorts, limit, and cursor. View pagination remains a sibling of `data`. |
+| `GET /pages/tree`                                               | `get_page_tree`        | Workspace/default workspace or parent, limit, cursor, child previews, and tree pagination.                                                                                          |
+| `GET /pages/{id}`                                               | `get_page`             | Page ID and optional content, values, and columns flags, with linked views and per-user starred state.                                                                              |
+| `GET /pages/{id}/content`                                       | `get_page_content`     | Page ID and the JSON content field.                                                                                                                                                 |
+| `GET /pages/{id}/markdown` and `/{workspaceSlug}/pages/{id}.md` | `get_page_markdown`    | Page ID and raw Markdown. The `.md` URL rewrites to the same reader and is omitted from the REST OpenAPI.                                                                           |
+| `GET /pages/{id}/breadcrumbs`                                   | `get_page_breadcrumbs` | Page ID and ordered path, including any page hosting the record's data source.                                                                                                      |
+| `GET /pages/{id}/history`                                       | `list_page_history`    | Page ID, target, limit, cursor, revision summaries, and next cursor.                                                                                                                |
+| `GET /pages/{id}/history/{revisionId}`                          | `get_page_revision`    | Page and revision IDs, reconstructed revision, and previous-revision diff.                                                                                                          |
+| `GET /pages/{id}/apps`                                          | `list_page_apps`       | Page ID and the existing human-user listing of connected and connectable apps.                                                                                                      |
+| `GET /pages/deleted`                                            | `list_deleted_pages`   | Workspace or default workspace and the caller's restorable page, source, and view trash entries within their grace period.                                                          |
+| `GET /search`                                                   | `search_workspace`     | Workspace, text, page or data-view mode, and limit. Page results use the configured jobs search service and its existing live authorization filtering.                              |
+
+`isPrivate` follows Thoth's REST policy. It excludes those pages from Recent. Direct reads and Favorites or tree visibility follow the caller's workspace membership and the route's existing access rules.
+
+The route and OpenAPI inventory identified these related exclusions:
+
+- `POST /pages/{id}/access` updates per-user access history. `POST /pages/welcome` can create content even though it may return an existing page. Neither is exposed. Page values are read through page details or lists. `PATCH /pages/{id}/values` writes values and creates history.
+- All page creation, update, content replacement, append/prepend, copy, move, reorder, favorite, restore, delete, revision restore/fork, and app connect/disconnect endpoints write state. The notification click-through `GET /notifications/{id}/open` also marks a notification read. These have no MCP tools.
+- The separate `/files` API serves uploaded-file metadata and bytes, including files the caller owns independently of Pages. `/data-sources` and `/views` expose their own catalog and configuration. Pages MCP reads page records, page-linked views, and view-filtered rows through the page endpoints above. Separate workspace administration, notification inbox/subscriptions, app/credential administration, and webhook reads remain outside the `pages:read` scope.
+
+The protocol and authorization options follow the [Better Auth MCP plugin](https://better-auth.com/docs/plugins/mcp), [Better Auth 1.7 upgrade guide](https://better-auth.com/docs/guides/1-7-upgrade-guide), and [MCP 2026-07-28 authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization).

@@ -20,6 +20,7 @@ import { z } from 'zod';
 import type { GetAuthConfigResponse } from '@/types/api';
 import { apiClient } from '@/lib/api/client';
 import { authClient } from '@/lib/auth/client';
+import { pagesOAuthClient } from '@/lib/auth/pages-oauth-browser';
 import { useNotification } from '@/lib/hooks/use-notification';
 
 const loginSchema = z.object({
@@ -29,7 +30,8 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
-export function LoginClientPage() {
+export function LoginClientPage({ oauth = false }: { oauth?: boolean }) {
+  const client = oauth ? pagesOAuthClient : authClient;
   const { showError } = useNotification();
   const [authMode, setAuthMode] = useState<GetAuthConfigResponse['authMode'] | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -61,7 +63,7 @@ export function LoginClientPage() {
   const handleCredentialsLogin = async (values: LoginFormValues) => {
     setIsLoading(true);
     try {
-      const result = await authClient.signIn.email({
+      const result = await client.signIn.email({
         email: values.email,
         password: values.password,
       });
@@ -76,7 +78,7 @@ export function LoginClientPage() {
       // reuses the client-side Router Cache for shared layout segments across soft navigations,
       // so a `router.push` right after sign-in can render the authenticated shell using the
       // stale (unauthenticated) layout instance that was cached while on this `/login` page.
-      globalThis.location.assign('/pages');
+      globalThis.location.assign(oauth && result.data.url ? result.data.url : '/pages');
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to sign in';
       showError(errorMessage);
@@ -88,7 +90,7 @@ export function LoginClientPage() {
   const handleOidcLogin = async () => {
     setIsOidcLoading(true);
     try {
-      await authClient.signIn.social({
+      await client.signIn.social({
         provider: 'oidc',
         callbackURL: `${globalThis.location.origin}/pages`,
       });

@@ -7,7 +7,7 @@ import {
   type AccessGrant,
 } from '@/lib/auth/access-grant';
 import type { WorkspaceMember } from '@thoth/database/types';
-import type { ApiKeySession } from '@/lib/auth/session';
+import type { ContentAccessActor } from '@/lib/auth/session';
 
 /**
  * The single authorization boundary for workspace-scoped data: answers only "is this user
@@ -58,7 +58,7 @@ export async function assertWorkspaceAccess(userId: string, workspaceId: string)
  * for `read_write` — so existing single-owner workspaces behave byte-for-byte as before.
  */
 export async function assertContentAccess(
-  session: ApiKeySession,
+  session: ContentAccessActor,
   container: { id: string; workspaceId: string },
   options?: { mutating?: boolean }
 ): Promise<void> {

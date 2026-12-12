@@ -1,7 +1,7 @@
 import { ForbiddenError } from '@/lib/errors/forbidden-error';
 import { grantAllowsContainer, filterContainersByGrant, memberToAccessGrant } from '@thoth/database';
 import type { AccessGrant } from '@thoth/database';
-import type { ApiKeySession } from './session';
+import type { ContentAccessActor } from './session';
 
 /**
  * The single, sole authorization chokepoint for App-key permission/scope enforcement in the
@@ -50,7 +50,7 @@ export async function assertGrantAllowsContainer(
  * mutates existing content) so a read-only grant is rejected with `ForbiddenError` (403).
  */
 export async function assertGrantAllowsContainerForSession(
-  session: ApiKeySession,
+  session: ContentAccessActor,
   container: { id: string; workspaceId: string },
   options?: { mutating?: boolean }
 ): Promise<void> {
@@ -68,7 +68,7 @@ export async function assertGrantAllowsContainerForSession(
  * single workspace) and filters by it too, instead of no-op'ing.
  */
 export async function filterContainersByGrantForSession<T extends { id: string; workspaceId: string }>(
-  session: ApiKeySession,
+  session: ContentAccessActor,
   containers: T[]
 ): Promise<T[]> {
   if (session.appContext) {
