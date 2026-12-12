@@ -12,19 +12,8 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   PR_TAG: pr-${{ github.event.pull_request.number }}
-  # Public URL the preview is reachable at (see the "Post or update preview
-  # URL comment" step below for the matching value). better-auth validates
-  # incoming requests' Origin header against this, so the deploy script must
-  # pass it through to the container as APP_URL — otherwise better-auth has
-  # no trusted origin to compare against and rejects sign-up/sign-in with an
-  # "invalid origin" error.
-  #
-  # The VM's SSH forced-command restriction only authorizes a command that
-  # literally starts with `deploy`, so the URL must be passed as a trailing
-  # positional argument to that script rather than as an `APP_URL=...` env
-  # var prefix (or a separate `export`/`envs:` line) — either of those
-  # changes the command's leading token and gets rejected as "Unauthorized
-  # command".
+  # Public URL for the PR comment. The VM deploy script derives the same URL
+  # from the PR number and supplies it to the container as APP_URL.
   PREVIEW_URL: https://thoth-pr-${{ github.event.pull_request.number }}.preview.dbgdan.com
 
 jobs:
@@ -104,6 +93,8 @@ jobs:
       # The VM pulls the image itself before running `deploy`. Retry the SSH
       # deploy step a few times, mirroring the build/push retry above, so a
       # single flaky pull doesn't fail the whole workflow.
+      # The forced-command dispatcher matches the complete SSH command. Keep
+      # script_stop disabled so the action sends only the deploy command.
       - name: Deploy preview on VM (attempt 1)
         id: deploy-attempt-1
         if: steps.check-secrets.outputs.configured == 'true'
