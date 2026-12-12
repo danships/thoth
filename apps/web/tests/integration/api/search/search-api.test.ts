@@ -67,6 +67,9 @@ describe('queryWorkspaceSearchResults', () => {
 
     const rows = options?.rows ?? [];
     const denyPageIds = new Set(options?.denyPageIds);
+    const filterContainersByGrant = vi.fn(async (_grant, containers: typeof rows) =>
+      containers.filter((container) => !denyPageIds.has(container.id))
+    );
     const grant = options?.grant ?? {
       workspaceId: SEED.workspace.id,
       permission: 'read_write' as const,
@@ -94,7 +97,7 @@ describe('queryWorkspaceSearchResults', () => {
     }));
     vi.doMock('@/lib/auth/access-grant', () => ({
       memberToAccessGrant: vi.fn().mockResolvedValue(grant),
-      grantAllowsContainer: vi.fn(async (_grant, container: { id: string }) => !denyPageIds.has(container.id)),
+      filterContainersByGrant,
     }));
     vi.doMock('@/lib/database', () => ({
       getContainerRepository: vi.fn().mockResolvedValue({
@@ -126,16 +129,23 @@ describe('queryWorkspaceSearchResults', () => {
 
     const { queryWorkspaceSearchResults } = await import('@/lib/api/server/search-workspace');
     const { GET } = await import('@/app/api/v1/search/route');
-    return { GET, queryWorkspaceSearchResults, logger, searchWorkspace, assertContentAccess };
+    return { GET, queryWorkspaceSearchResults, logger, searchWorkspace, assertContentAccess, filterContainersByGrant };
   }
 
-  test('keeps a scoped hit and includes only granted ancestors', async () => {
+  test('keeps a scoped hit and filters its ancestors once in root-first order', async () => {
     process.env['JOB_SOCKET_PATH'] = '/workspace/apps/web/test.sock';
     const workspaceId = SEED.workspace.id;
+    const grant = {
+      workspaceId,
+      permission: 'read' as const,
+      scopeType: 'containers_with_children' as const,
+      scopedContainerIds: ['allowed-parent'],
+    };
     const rows = [
-      { id: 'hit', parentId: 'denied-parent' },
-      { id: 'denied-parent', parentId: 'allowed-root' },
-      { id: 'allowed-root', parentId: null },
+      { id: 'hit', parentId: 'allowed-nearest' },
+      { id: 'allowed-nearest', parentId: 'allowed-parent' },
+      { id: 'allowed-parent', parentId: 'denied-root' },
+      { id: 'denied-root', parentId: null },
     ].map((row) => ({
       ...row,
       name: row.id,
@@ -145,18 +155,25 @@ describe('queryWorkspaceSearchResults', () => {
       deletedAt: null,
       isPrivate: false,
     }));
-    const { queryWorkspaceSearchResults } = await loadModule({
+    const { queryWorkspaceSearchResults, filterContainersByGrant } = await loadModule({
       rows,
-      grant: { workspaceId, permission: 'read', scopeType: 'containers', scopedContainerIds: ['hit', 'allowed-root'] },
-      denyPageIds: ['denied-parent'],
+      grant,
+      denyPageIds: ['denied-root'],
       searchResults: [{ pageId: 'hit', score: 1, snippet: 'Matched text' }],
     });
     const result = await queryWorkspaceSearchResults(
       { workspaceId, query: 'matched', type: 'page', limit: 1 },
       { user: { id: SEED.user.id } }
     );
+    expect(filterContainersByGrant).toHaveBeenCalledExactlyOnceWith(grant, rows.slice(1).toReversed());
     expect(result.results).toMatchObject([
-      { page: { id: 'hit' }, ancestors: [{ id: 'allowed-root', name: 'allowed-root' }] },
+      {
+        page: { id: 'hit' },
+        ancestors: [
+          { id: 'allowed-parent', name: 'allowed-parent' },
+          { id: 'allowed-nearest', name: 'allowed-nearest' },
+        ],
+      },
     ]);
   });
 

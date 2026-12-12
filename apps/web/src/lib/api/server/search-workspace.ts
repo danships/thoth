@@ -1,6 +1,7 @@
+import type { Container } from '@thoth/database/types';
 import { searchWorkspace } from '@thoth/job-protocol';
 import { assertContentAccess, assertWorkspaceAccess } from '@/lib/api/server/workspace-access';
-import { filterContainersByGrant, grantAllowsContainer, memberToAccessGrant } from '@/lib/auth/access-grant';
+import { filterContainersByGrant, memberToAccessGrant } from '@/lib/auth/access-grant';
 import { type ContentAccessActor } from '@/lib/auth/session';
 import { getContainerRepository, getDataViewRepository } from '@/lib/database';
 import { addWorkspaceIdToQuery } from '@/lib/database/helpers';
@@ -86,7 +87,7 @@ async function queryPageSearchResults(
       throw error;
     }
 
-    const ancestors: Array<{ id: string; name: string }> = [];
+    const ancestorRows: Container[] = [];
     let parentId = container.parentId;
     const seenAncestorIds = new Set<string>();
     while (parentId && !seenAncestorIds.has(parentId)) {
@@ -95,11 +96,10 @@ async function queryPageSearchResults(
         containerRepository.createQuery().eq('id', parentId).eq('workspaceId', query.workspaceId)
       );
       if (!ancestor || ancestor.type !== 'page' || ancestor.deletedAt !== null) break;
-      if (await grantAllowsContainer(grant, ancestor)) {
-        ancestors.unshift({ id: ancestor.id, name: ancestor.name });
-      }
+      ancestorRows.unshift(ancestor);
       parentId = ancestor.parentId;
     }
+    const allowedAncestors = ancestorRows.length > 0 ? await filterContainersByGrant(grant, ancestorRows) : [];
 
     results.push({
       kind: 'page',
@@ -110,7 +110,7 @@ async function queryPageSearchResults(
         parentId: container.parentId ?? null,
         isPrivate: container.isPrivate,
       },
-      ancestors,
+      ancestors: allowedAncestors.map(({ id, name }) => ({ id, name })),
       score: candidate.score,
       snippet: candidate.snippet,
     });
