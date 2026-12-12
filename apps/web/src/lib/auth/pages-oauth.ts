@@ -5,6 +5,7 @@ import { jwt } from 'better-auth/plugins';
 import { resolveAppUrl } from '@/lib/environment/app-url';
 import type { getEnvironment } from '@/lib/environment';
 import { isPlatformAdmin } from './platform-user';
+import { pagesOAuthClientPolicy } from './pages-oauth-client-policy';
 
 export const PAGES_READ_SCOPE = 'pages:read';
 export const PAGES_MCP_PATH = '/api/mcp';
@@ -43,12 +44,21 @@ export function getPagesOAuthSettings(environment: Awaited<ReturnType<typeof get
     resource: new URL(PAGES_MCP_PATH, appUrl).href,
     issuer: new URL('/api/auth', appUrl).href,
     allowedClientMetadata,
+    allowPreviewClientRegistration:
+      environment.THOTH_PR_PREVIEW &&
+      !environment.PAGES_MCP_REQUIRE_CLIENT_APPROVAL &&
+      (/^https:\/\/thoth-pr-[1-9]\d*\.preview\.dbgdan\.com$/.test(appUrl.origin) ||
+        (environment.NODE_ENV === 'test' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(appUrl.origin))),
   };
 }
 
 export type PagesOAuthSettings = NonNullable<ReturnType<typeof getPagesOAuthSettings>>;
 
-export function pagesOAuthPlugins({ resource, allowedClientMetadata }: PagesOAuthSettings) {
+export function pagesOAuthPlugins({
+  resource,
+  allowedClientMetadata,
+  allowPreviewClientRegistration,
+}: PagesOAuthSettings) {
   return [
     jwt({ disableSettingJwtHeader: true }),
     mcp({
@@ -59,13 +69,21 @@ export function pagesOAuthPlugins({ resource, allowedClientMetadata }: PagesOAut
       scopes: [PAGES_READ_SCOPE],
       grantTypes: ['authorization_code'],
       accessTokenExpiresIn: 600,
-      allowDynamicClientRegistration: false,
-      allowUnauthenticatedClientRegistration: false,
+      allowDynamicClientRegistration: allowPreviewClientRegistration,
+      allowUnauthenticatedClientRegistration: allowPreviewClientRegistration,
+      clientRegistrationDefaultScopes: [PAGES_READ_SCOPE],
+      clientRegistrationDefaultApplicationType: 'infer',
+      clientRegistrationRequirePKCE: true,
+      ...(allowPreviewClientRegistration && {
+        validateRedirectUri: (redirectUri: string, registeredUris: readonly string[]) =>
+          registeredUris.includes(redirectUri),
+      }),
       refreshTokenReuseInterval: 0,
       clientPrivileges: async ({ user }) => Boolean(user && (await isPlatformAdmin(user.id))),
       resourcePrivileges: async ({ action, user }) =>
         action === 'link' && Boolean(user && (await isPlatformAdmin(user.id))),
     }),
+    pagesOAuthClientPolicy({ resource, scope: PAGES_READ_SCOPE, allowPreviewClientRegistration }),
     ...(allowedClientMetadata.size > 0
       ? [
           cimd({

@@ -13,6 +13,9 @@ import {
 } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { getPagesOAuthAuth } from '@/lib/auth/config';
+import { PREVIEW_REGISTRATION_SOFTWARE_ID } from '@/lib/auth/pages-oauth-client-policy';
+import { getPagesOAuthSettings } from '@/lib/auth/pages-oauth';
+import { getEnvironment } from '@/lib/environment';
 import {
   getBaseUrl,
   getData,
@@ -27,6 +30,8 @@ const SCOPE = 'pages:read';
 const PROTOCOL = '2026-07-28';
 const CALLBACK = 'http://127.0.0.1:53217/callback';
 const SECRET = 'integration-test-secret-not-for-production';
+const previewRegistration =
+  process.env['THOTH_PR_PREVIEW'] === 'true' && process.env['PAGES_MCP_REQUIRE_CLIENT_APPROVAL'] === 'false';
 const TOOLS = [
   'get_page',
   'get_page_breadcrumbs',
@@ -180,16 +185,30 @@ describe('read-only Pages MCP', () => {
     await getDatabaseContext().close();
   });
 
-  async function getAccessToken(credentials: typeof SEED.user | typeof SEED.thirdUser, cookie?: string) {
+  async function getAccessToken(
+    credentials: { email: string; password: string },
+    cookie?: string,
+    registerFresh = false
+  ) {
     let tokens: StoredOAuthTokens | undefined;
     let verifier = '';
     let authorizationUrl: URL | undefined;
     let discoveryState: OAuthDiscoveryState | undefined;
+    let clientInformation: Awaited<ReturnType<OAuthClientProvider['clientInformation']>> = registerFresh
+      ? undefined
+      : { client_id: clientId, issuer: `${getBaseUrl()}/api/auth` };
     const state = randomUUID();
     const provider: OAuthClientProvider = {
       redirectUrl: CALLBACK,
-      clientMetadata: { redirect_uris: [CALLBACK], token_endpoint_auth_method: 'none' },
-      clientInformation: () => ({ client_id: clientId, issuer: `${getBaseUrl()}/api/auth` }),
+      clientMetadata: {
+        client_name: 'Pages integration client',
+        redirect_uris: [CALLBACK],
+        token_endpoint_auth_method: 'none',
+      },
+      clientInformation: () => clientInformation,
+      saveClientInformation: (info) => {
+        clientInformation = info;
+      },
       state: () => state,
       tokens: () => tokens,
       saveTokens: (result) => {
@@ -212,6 +231,19 @@ describe('read-only Pages MCP', () => {
     expect(authorizationUrl?.searchParams.get('code_challenge_method')).toBe('S256');
     expect(authorizationUrl?.searchParams.get('resource')).toBe(resource());
     expect(authorizationUrl?.searchParams.get('scope')).toBe(SCOPE);
+    if (registerFresh) {
+      expect(clientInformation).toMatchObject({
+        client_id: expect.any(String),
+        token_endpoint_auth_method: 'none',
+        grant_types: ['authorization_code'],
+        scope: SCOPE,
+      });
+      expect(clientInformation).not.toHaveProperty('client_secret');
+      const wrongCallback = new URL(authorizationUrl!);
+      wrongCallback.searchParams.set('redirect_uri', CALLBACK.replace('53217', '53218'));
+      const invalid = await fetch(wrongCallback, { redirect: 'manual' });
+      expect(invalid.headers.get('location') ?? '').not.toContain('127.0.0.1:53218');
+    }
 
     const withoutPkce = new URL(authorizationUrl!);
     withoutPkce.searchParams.delete('code_challenge');
@@ -258,35 +290,132 @@ describe('read-only Pages MCP', () => {
     return tokens!.access_token;
   }
 
-  test('discovers the canonical resource, rejects session auth and disables registration', async () => {
-    const missing = await sendMcp();
-    expect(missing.status).toBe(401);
-    const challenge = missing.headers.get('www-authenticate');
-    expect(challenge).toContain(`resource_metadata="${getBaseUrl()}/.well-known/oauth-protected-resource/api/mcp"`);
-    expect(challenge).toContain('scope="pages:read"');
-    await expectStatus(sendMcp(undefined, { cookie: ownerCookie, 'x-user-id': SEED.user.id }), 401);
-    await expectStatus(sendMcp('invalid'), 401);
+  test.skipIf(previewRegistration)(
+    'discovers the canonical resource, rejects session auth and disables registration',
+    async () => {
+      const missing = await sendMcp();
+      expect(missing.status).toBe(401);
+      const challenge = missing.headers.get('www-authenticate');
+      expect(challenge).toContain(`resource_metadata="${getBaseUrl()}/.well-known/oauth-protected-resource/api/mcp"`);
+      expect(challenge).toContain('scope="pages:read"');
+      await expectStatus(sendMcp(undefined, { cookie: ownerCookie, 'x-user-id': SEED.user.id }), 401);
+      await expectStatus(sendMcp('invalid'), 401);
 
-    const metadata = await fetch(`${getBaseUrl()}/.well-known/oauth-protected-resource/api/mcp`);
-    expect(await metadata.json()).toMatchObject({
-      resource: resource(),
-      scopes_supported: [SCOPE],
-      authorization_servers: [`${getBaseUrl()}/api/auth`],
-    });
-    const authorization = await fetch(`${getBaseUrl()}/.well-known/oauth-authorization-server/api/auth`);
-    const config = await authorization.json();
-    expect(config).toMatchObject({
-      authorization_endpoint: `${getBaseUrl()}/api/auth/oauth2/authorize`,
-      token_endpoint: `${getBaseUrl()}/api/auth/oauth2/token`,
-      code_challenge_methods_supported: ['S256'],
-    });
-    expect(config).not.toHaveProperty('registration_endpoint');
-    expect(config).not.toHaveProperty('client_id_metadata_document_supported');
-    await expectStatus(owner.get('/api/auth/token'), 404);
-    await expectStatus(owner.post('/api/auth/oauth2/create-client', {}), 404);
-    const registration = await owner.post('/api/auth/oauth2/register', {});
-    expect(registration.ok).toBe(false);
-    await expectStatus(fetch(resource()), 405);
+      const metadata = await fetch(`${getBaseUrl()}/.well-known/oauth-protected-resource/api/mcp`);
+      expect(await metadata.json()).toMatchObject({
+        resource: resource(),
+        scopes_supported: [SCOPE],
+        authorization_servers: [`${getBaseUrl()}/api/auth`],
+      });
+      const authorization = await fetch(`${getBaseUrl()}/.well-known/oauth-authorization-server/api/auth`);
+      const config = await authorization.json();
+      expect(config).toMatchObject({
+        authorization_endpoint: `${getBaseUrl()}/api/auth/oauth2/authorize`,
+        token_endpoint: `${getBaseUrl()}/api/auth/oauth2/token`,
+        code_challenge_methods_supported: ['S256'],
+      });
+      expect(config).not.toHaveProperty('registration_endpoint');
+      expect(config).not.toHaveProperty('client_id_metadata_document_supported');
+      await expectStatus(owner.get('/api/auth/token'), 404);
+      await expectStatus(owner.post('/api/auth/oauth2/create-client', {}), 404);
+      const registration = await owner.post('/api/auth/oauth2/register', {});
+      expect(registration.ok).toBe(false);
+      await expectStatus(fetch(resource()), 405);
+
+      database
+        .prepare('UPDATE oauthClient SET softwareId = ? WHERE clientId = ?')
+        .run(PREVIEW_REGISTRATION_SOFTWARE_ID, clientId);
+      try {
+        const authorize = new URL('/api/auth/oauth2/authorize', getBaseUrl());
+        authorize.search = new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: CALLBACK,
+          scope: SCOPE,
+          resource: resource(),
+          response_type: 'code',
+        }).toString();
+        const rejected = await fetch(authorize, { redirect: 'manual' });
+        expect(rejected.status).toBe(400);
+        expect(await rejected.json()).toMatchObject({ error: 'unauthorized_client' });
+      } finally {
+        database.prepare('UPDATE oauthClient SET softwareId = NULL WHERE clientId = ?').run(clientId);
+      }
+    }
+  );
+
+  test.skipIf(!previewRegistration)(
+    'a fresh preview client registers, signs in, consents and reads its workspace',
+    async () => {
+      const config = await fetch(`${getBaseUrl()}/.well-known/oauth-authorization-server/api/auth`);
+      expect(await config.json()).toMatchObject({
+        issuer: `${getBaseUrl()}/api/auth`,
+        registration_endpoint: `${getBaseUrl()}/api/auth/oauth2/register`,
+        code_challenge_methods_supported: ['S256'],
+      });
+      const registration = (overrides: Record<string, unknown>, ip: string) =>
+        fetch(`${getBaseUrl()}/api/auth/oauth2/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+          body: JSON.stringify({ redirect_uris: [CALLBACK], token_endpoint_auth_method: 'none', ...overrides }),
+        });
+      await expectStatus(registration({ token_endpoint_auth_method: 'client_secret_basic' }, '192.0.2.10'), 400);
+      await expectStatus(registration({ scope: 'pages:write' }, '192.0.2.10'), 400);
+      await expectStatus(registration({ resources: ['https://other.example.test/api/mcp'] }, '192.0.2.10'), 400);
+      await expectStatus(registration({ jwks_uri: 'https://other.example.test/keys' }, '192.0.2.10'), 400);
+      await expectStatus(registration({ skip_consent: true }, '192.0.2.10'), 400);
+      await expectStatus(registration({}, '192.0.2.10'), 429);
+      const credentials = { email: `preview-mcp-${randomUUID()}@example.test`, password: 'synthetic-preview-password' };
+      const signup = await fetch(`${getBaseUrl()}/api/auth/sign-up/email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: getBaseUrl() },
+        body: JSON.stringify({ ...credentials, name: 'Preview MCP fixture' }),
+      });
+      expect(signup.ok).toBe(true);
+
+      const cookie = newCookie(signup);
+      expect(cookie).toBeTruthy();
+      const token = await getAccessToken(credentials, cookie, true);
+      const client = await connectMcp(token);
+      try {
+        const { tools } = await client.listTools();
+        expect(tools.map(({ name }) => name).toSorted()).toEqual(TOOLS);
+        const tree = await readTool(client, 'get_page_tree', { limit: 1 });
+        expect(tree).toMatchObject({ data: { branches: [{ page: { name: 'Welcome' } }] } });
+        expect(await client.callTool({ name: 'get_page', arguments: { id: SEED.pages.root.id } })).toMatchObject({
+          isError: true,
+          structuredContent: { status: 404 },
+        });
+        const identity = JSON.parse(Buffer.from(token.split('.', 2)[1]!, 'base64url').toString('utf8')) as {
+          azp: string;
+        };
+        const revoked = database
+          .prepare('UPDATE oauthClient SET disabled = 1 WHERE clientId = ? AND softwareId = ?')
+          .run(identity.azp, PREVIEW_REGISTRATION_SOFTWARE_ID);
+        expect(revoked.changes).toBe(1);
+        await expectStatus(sendMcp(token), 401);
+      } finally {
+        await client.close();
+      }
+    }
+  );
+
+  test('requires both preview configuration and the canonical preview origin to advertise registration', async () => {
+    const environment = await getEnvironment();
+    const preview = {
+      ...environment,
+      NODE_ENV: 'production',
+      APP_URL: 'https://thoth-pr-107.preview.dbgdan.com',
+      THOTH_PR_PREVIEW: true,
+      PAGES_MCP_REQUIRE_CLIENT_APPROVAL: false,
+    } as const;
+    expect(getPagesOAuthSettings(preview)?.allowPreviewClientRegistration).toBe(true);
+    expect(
+      getPagesOAuthSettings({ ...preview, PAGES_MCP_REQUIRE_CLIENT_APPROVAL: true })?.allowPreviewClientRegistration
+    ).toBe(false);
+    expect(getPagesOAuthSettings({ ...preview, THOTH_PR_PREVIEW: false })?.allowPreviewClientRegistration).toBe(false);
+    expect(
+      getPagesOAuthSettings({ ...preview, APP_URL: 'https://thoth.example.test' })?.allowPreviewClientRegistration
+    ).toBe(false);
   });
 
   test('authorizes through the official client with PKCE and consent, then lists only explicit read tools', async () => {

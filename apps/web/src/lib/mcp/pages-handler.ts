@@ -4,6 +4,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import { APIError } from 'better-auth/api';
 import { createDpopReplayStore } from 'better-auth/oauth2';
 import { getPagesOAuthAuth } from '@/lib/auth/config';
+import { PREVIEW_REGISTRATION_SOFTWARE_ID } from '@/lib/auth/pages-oauth-client-policy';
 import { PAGES_READ_SCOPE } from '@/lib/auth/pages-oauth';
 import { createPagesMcpServer } from './pages-tools';
 
@@ -11,7 +12,7 @@ type PagesOAuth = NonNullable<Awaited<ReturnType<typeof getPagesOAuthAuth>>>;
 
 async function createProtectedPagesHandler({ auth, settings }: PagesOAuth) {
   const { adapter, internalAdapter } = await auth.$context;
-  const { issuer, resource, allowedClientMetadata } = settings;
+  const { issuer, resource, allowedClientMetadata, allowPreviewClientRegistration } = settings;
   const requiredScopes = [PAGES_READ_SCOPE];
 
   const invalidGrant = () => {
@@ -55,7 +56,10 @@ async function createProtectedPagesHandler({ auth, settings }: PagesOAuth) {
             { field: 'userId', value: sub },
           ],
         }),
-        adapter.findOne<{ disabled?: boolean }>({ model: 'oauthClient', where: [{ field: 'clientId', value: azp }] }),
+        adapter.findOne<{ disabled?: boolean; softwareId?: string }>({
+          model: 'oauthClient',
+          where: [{ field: 'clientId', value: azp }],
+        }),
         adapter.findMany<{ scopes: string[]; resources?: string[] }>({
           model: 'oauthConsent',
           limit: 2,
@@ -71,6 +75,7 @@ async function createProtectedPagesHandler({ auth, settings }: PagesOAuth) {
         session.expiresAt <= new Date() ||
         !client ||
         client.disabled ||
+        (!allowPreviewClientRegistration && client.softwareId === PREVIEW_REGISTRATION_SOFTWARE_ID) ||
         !consent?.scopes.includes(PAGES_READ_SCOPE) ||
         !consent.resources?.includes(resource)
       )

@@ -63,6 +63,8 @@ RUN pnpm build
 FROM base AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+# Only this preview image opts in. Thoth also checks the configured canonical preview origin.
+ENV THOTH_PR_PREVIEW=true PAGES_MCP_ENABLED=true PAGES_MCP_REQUIRE_CLIENT_APPROVAL=false
 # Ensure pnpm never prompts interactively when `pnpm run db:seed` is executed
 # non-interactively via `docker exec` during preview environment
 # provisioning, since no TTY is attached in that context.

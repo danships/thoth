@@ -40,6 +40,8 @@ const environmentSchema = {
   // the same built Docker image is deployed at several different URLs.
   APP_URL: url({ default: undefined }),
   PAGES_MCP_ENABLED: bool({ default: false }),
+  THOTH_PR_PREVIEW: bool({ default: false }),
+  PAGES_MCP_REQUIRE_CLIENT_APPROVAL: bool({ default: true }),
   PAGES_MCP_CLIENT_METADATA_URLS: str({ default: '' }),
   // THOTH-071 Web Push. `apps/web` only ever needs the *public* VAPID key (returned by
   // `GET /notifications/push-config` so the client can register a Push subscription with the

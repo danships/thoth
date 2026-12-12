@@ -105,6 +105,7 @@ async function initializeAuth() {
         trustedOrigins: [appUrl],
         secret: environment.BETTER_AUTH_SECRET,
         disabledPaths,
+        ...(pagesOAuth?.allowPreviewClientRegistration && { rateLimit: { enabled: true } }),
         hooks: {},
         databaseHooks,
       }) as unknown as Auth<BetterAuthOptions>;
@@ -123,6 +124,7 @@ async function initializeAuth() {
         baseURL: appUrl,
         trustedOrigins: [appUrl],
         secret: environment.BETTER_AUTH_SECRET,
+        ...(pagesOAuth?.allowPreviewClientRegistration && { rateLimit: { enabled: true } }),
         hooks: {},
         databaseHooks,
       }) as unknown as Auth<BetterAuthOptions>;
