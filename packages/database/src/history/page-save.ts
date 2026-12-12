@@ -132,7 +132,11 @@ export async function savePageWithRevision(input: SaveInput) {
       const plan = planSave(input, page, revisions.map(fromRow<PageRevision>));
       if (!plan) return null;
       const { result, statements } = plan;
-      for (const { sql, parameters } of statements) connection.prepare(sql).run(...parameters);
+      for (const { sql, parameters } of statements) {
+        if (connection.prepare(sql).run(...parameters).changes !== 1) {
+          throw new Error('Expected a page history write to affect exactly one row');
+        }
+      }
       return result;
     });
     return save.immediate();
@@ -175,12 +179,26 @@ export async function readPageRevisionSnapshot(page: PageContainer, revisionId: 
   const database = await getDatabase();
   const connection = database.getConnection<Database | Pool>();
   const sqlite = 'transaction' in connection;
+  const previousSequence = sqlite
+    ? "json_extract(selected.contents, '$.previousSequence')"
+    : "CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(selected.contents, '$.previousSequence')), 'null') AS UNSIGNED)";
   const sql = `
     SELECT revision.id, revision.contents,
       CASE WHEN revision.id = selected.id THEN page.contents ELSE NULL END AS pageContents
     FROM container AS page
     JOIN page_revision AS selected ON selected.containerId = page.id AND selected.id = ?
     JOIN page_revision AS revision ON revision.containerId = page.id AND revision.target = selected.target
+      AND (
+        (selected.target = 'content' AND revision.sequence <= selected.sequence
+          AND revision.sequence >= COALESCE((
+            SELECT MAX(baseline.sequence) FROM page_revision AS baseline
+            WHERE baseline.containerId = selected.containerId AND baseline.target = 'content'
+              AND baseline.kind <> 'patch'
+              AND baseline.sequence <= COALESCE(${previousSequence}, selected.sequence)
+          ), 0))
+        OR (selected.target = 'values' AND revision.sequence >= selected.sequence)
+        OR (selected.target = 'values' AND revision.sequence > ${previousSequence})
+      )
     WHERE page.id = ? AND page.workspaceId = ? AND page.deletedAt IS NULL AND page.type = 'page'
     ORDER BY revision.sequence ASC
   `;

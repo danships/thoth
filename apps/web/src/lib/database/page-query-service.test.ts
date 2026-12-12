@@ -4,6 +4,7 @@ import { createTestDatabaseFile } from '../../../tests/helpers/create-test-datab
 
 import type { Column } from '@/types/schemas/entities/container';
 import type { PageContainer } from '@thoth/database/types';
+import { getDatabaseContext, sortByManualOrder } from '@thoth/database';
 import {
   CREATED_AT_COLUMN_ID,
   LAST_UPDATED_COLUMN_ID,
@@ -61,6 +62,7 @@ describe('page-query-service', () => {
   });
 
   afterAll(async () => {
+    await getDatabaseContext().close();
     await rm(temporaryDirectory, { recursive: true, force: true });
   });
 
@@ -85,6 +87,27 @@ describe('page-query-service', () => {
     const created = await containerRepository.create(pageData);
     return created as PageContainer;
   }
+
+  test('pages through mixed-case manual order keys in REST order', async () => {
+    const parentId = 'manual-order-source';
+    const pages = [];
+    for (const sortOrder of ['a0', 'Zz', 'zZ', 'Zz', null]) {
+      const page = await createTestPage();
+      const orderedPage = { ...page, parentId, sortOrder };
+      await containerRepository.update(orderedPage);
+      pages.push(orderedPage);
+    }
+    const expected = sortByManualOrder(pages).map(({ id }) => id);
+    const options = { parentId, columns: [], filters: [], sorts: [], limit: 1 };
+    let result = await executePageQuery(options);
+    for (const id of expected.slice(0, -1)) {
+      expect(result.pages.map((page) => page.id)).toEqual([id]);
+      expect(result.nextCursor).not.toBeNull();
+      result = await executePageQuery({ ...options, cursor: result.nextCursor! });
+    }
+    expect(result.pages.map(({ id }) => id)).toEqual(expected.slice(-1));
+    expect(result.nextCursor).toBeNull();
+  });
 
   test('returns all pages under parentId without filters or sorts', async () => {
     const alpha = await createTestPage({ title: { type: 'string', value: 'Alpha' } });

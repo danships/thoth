@@ -94,6 +94,7 @@ describe('queryWorkspaceSearchResults', () => {
     }));
     vi.doMock('@/lib/auth/access-grant', () => ({
       memberToAccessGrant: vi.fn().mockResolvedValue(grant),
+      grantAllowsContainer: vi.fn(async (_grant, container: { id: string }) => !denyPageIds.has(container.id)),
     }));
     vi.doMock('@/lib/database', () => ({
       getContainerRepository: vi.fn().mockResolvedValue({
@@ -110,9 +111,8 @@ describe('queryWorkspaceSearchResults', () => {
         },
         getOneByQuery: vi.fn(async (query: { filters: Record<string, string> }) => {
           return (
-            rows.find(
-              (row) => row.id === query.filters['id'] && row.workspaceId === query.filters['workspaceId']
-            ) ?? null
+            rows.find((row) => row.id === query.filters['id'] && row.workspaceId === query.filters['workspaceId']) ??
+            null
           );
         }),
       }),
@@ -128,6 +128,37 @@ describe('queryWorkspaceSearchResults', () => {
     const { GET } = await import('@/app/api/v1/search/route');
     return { GET, queryWorkspaceSearchResults, logger, searchWorkspace, assertContentAccess };
   }
+
+  test('keeps a scoped hit and includes only granted ancestors', async () => {
+    process.env['JOB_SOCKET_PATH'] = '/workspace/apps/web/test.sock';
+    const workspaceId = SEED.workspace.id;
+    const rows = [
+      { id: 'hit', parentId: 'denied-parent' },
+      { id: 'denied-parent', parentId: 'allowed-root' },
+      { id: 'allowed-root', parentId: null },
+    ].map((row) => ({
+      ...row,
+      name: row.id,
+      workspaceId,
+      type: 'page',
+      emoji: null,
+      deletedAt: null,
+      isPrivate: false,
+    }));
+    const { queryWorkspaceSearchResults } = await loadModule({
+      rows,
+      grant: { workspaceId, permission: 'read', scopeType: 'containers', scopedContainerIds: ['hit', 'allowed-root'] },
+      denyPageIds: ['denied-parent'],
+      searchResults: [{ pageId: 'hit', score: 1, snippet: 'Matched text' }],
+    });
+    const result = await queryWorkspaceSearchResults(
+      { workspaceId, query: 'matched', type: 'page', limit: 1 },
+      { user: { id: SEED.user.id } }
+    );
+    expect(result.results).toMatchObject([
+      { page: { id: 'hit' }, ancestors: [{ id: 'allowed-root', name: 'allowed-root' }] },
+    ]);
+  });
 
   test('returns matched authorized pages, excluding only deleted and denied pages', async () => {
     process.env['JOB_SOCKET_PATH'] = '/workspace/apps/web/test.sock';
@@ -230,7 +261,13 @@ describe('queryWorkspaceSearchResults', () => {
       },
       {
         kind: 'page',
-        page: { id: 'content-page', name: 'Content Match', emoji: null, parentId: SEED.pages.root.id, isPrivate: false },
+        page: {
+          id: 'content-page',
+          name: 'Content Match',
+          emoji: null,
+          parentId: SEED.pages.root.id,
+          isPrivate: false,
+        },
         ancestors: [{ id: SEED.pages.root.id, name: SEED.pages.root.name }],
         score: 0.96,
         snippet: 'Content snippet',
@@ -333,9 +370,14 @@ describe('queryWorkspaceSearchResults', () => {
       searchError: new Error('socket down'),
     });
 
-    const response = await GET(new Request(`http://localhost/api/v1/search?workspaceId=${SEED.workspace.id}&query=root&type=page&limit=20`) as never, {
-      params: Promise.resolve({}),
-    });
+    const response = await GET(
+      new Request(
+        `http://localhost/api/v1/search?workspaceId=${SEED.workspace.id}&query=root&type=page&limit=20`
+      ) as never,
+      {
+        params: Promise.resolve({}),
+      }
+    );
 
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'Search is temporarily unavailable' });

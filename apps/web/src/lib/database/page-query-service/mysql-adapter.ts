@@ -34,6 +34,9 @@ export function createMysqlAdapter(): PageQueryEngineAdapter {
       // MySQL/MariaDB's default collation is already case-insensitive, no override needed.
       return '';
     },
+    manualOrderExpression(): string {
+      return 'CAST(sortOrder AS BINARY)';
+    },
 
     normalizeFilterValue(value: unknown): unknown {
       // MySQL's driver accepts JS booleans as bind params, unlike better-sqlite3.

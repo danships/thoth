@@ -38,6 +38,9 @@ export function createSqliteAdapter(): PageQueryEngineAdapter {
       // Edge Cases).
       return ' COLLATE NOCASE';
     },
+    manualOrderExpression(): string {
+      return 'sortOrder';
+    },
 
     normalizeFilterValue(value: unknown): unknown {
       return typeof value === 'boolean' ? (value ? 1 : 0) : value;

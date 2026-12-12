@@ -140,7 +140,7 @@ export async function executePageQuery(options: ExecutePageQueryOptions): Promis
         valueOf: (page) => (page.sortOrder === null || page.sortOrder === undefined ? 1 : 0),
       },
       {
-        sql: 'sortOrder',
+        sql: adapter.manualOrderExpression(),
         params: [],
         direction: 'asc',
         valueOf: (page) => page.sortOrder ?? null,

@@ -18,7 +18,7 @@ export const getPageRevisionResponseSchema = z.discriminatedUnion('target', [
     target: z.literal('content'),
     sequence: z.number().int(),
     content: z.string(),
-    previousContent: z.string(),
+    previousContent: z.string().nullable().describe('Null when the predecessor is unavailable for comparison.'),
     isFirstRevision: z.boolean(),
   }),
   z.object({

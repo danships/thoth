@@ -131,8 +131,34 @@ describe('revision-service', () => {
       valueChanges: { other: { previous: stringValue('other'), new: null } },
       sequence: 3,
     });
-    expect(restored?.page.values).not.toHaveProperty('other');
+    const stored = await containerRepository.getById(page.id);
+    expect(stored).toMatchObject({ values: { title: stringValue('first') } });
+    expect(stored).not.toHaveProperty('values.other');
+    const history = await getValuesRevisions(page.id, page.userId);
+    expect(history.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
+    expect(JSON.parse(history[2]!.valuesBefore)).toMatchObject({ other: stringValue('other') });
+    expect((await readPageRevisionSnapshot(page, history[2]!.id))?.revisions.map(({ sequence }) => sequence)).toEqual([
+      3,
+    ]);
   });
+
+  test.each(['UPDATE ON container', 'INSERT ON page_revision'])(
+    'rolls back a save when SQLite skips %s',
+    async (operation) => {
+      const page = await createTestPage('initial');
+      const database = (await databaseContext.getDatabase()).getConnection<Database>();
+      database.exec(`CREATE TEMP TRIGGER skip_write BEFORE ${operation} BEGIN SELECT RAISE(IGNORE); END`);
+      try {
+        await expect(
+          savePageWithRevision({ page, author: page.userId, target: 'content', content: 'updated' })
+        ).rejects.toThrow('Expected a page history write to affect exactly one row');
+      } finally {
+        database.exec('DROP TRIGGER skip_write');
+      }
+      expect(await containerRepository.getById(page.id)).toEqual(page);
+      expect(await getContentRevisions(page.id, page.userId)).toEqual([]);
+    }
+  );
 
   test('writes a lazy baseline on first save, then coalesces same-author edits and appends different authors', async () => {
     const page = await createTestPage('initial content');

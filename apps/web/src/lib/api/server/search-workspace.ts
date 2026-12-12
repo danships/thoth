@@ -1,6 +1,6 @@
 import { searchWorkspace } from '@thoth/job-protocol';
 import { assertContentAccess, assertWorkspaceAccess } from '@/lib/api/server/workspace-access';
-import { filterContainersByGrant, memberToAccessGrant } from '@/lib/auth/access-grant';
+import { filterContainersByGrant, grantAllowsContainer, memberToAccessGrant } from '@/lib/auth/access-grant';
 import { type ContentAccessActor } from '@/lib/auth/session';
 import { getContainerRepository, getDataViewRepository } from '@/lib/database';
 import { addWorkspaceIdToQuery } from '@/lib/database/helpers';
@@ -95,7 +95,9 @@ async function queryPageSearchResults(
         containerRepository.createQuery().eq('id', parentId).eq('workspaceId', query.workspaceId)
       );
       if (!ancestor || ancestor.type !== 'page' || ancestor.deletedAt !== null) break;
-      ancestors.unshift({ id: ancestor.id, name: ancestor.name });
+      if (await grantAllowsContainer(grant, ancestor)) {
+        ancestors.unshift({ id: ancestor.id, name: ancestor.name });
+      }
       parentId = ancestor.parentId;
     }
 
@@ -126,29 +128,35 @@ async function queryDataViewSearchResults(
   grant: Awaited<ReturnType<typeof memberToAccessGrant>>
 ): Promise<GetSearchResultsResponse> {
   const dataViewRepository = await getDataViewRepository();
+  const needle = query.query.toLocaleLowerCase();
+  // Database LIKE does not guarantee the same Unicode case folding as JavaScript.
   const queriedDataViews = await dataViewRepository.getByQuery(
-    addWorkspaceIdToQuery(dataViewRepository.createQuery().like('name', `*${query.query}*`), query.workspaceId)
+    addWorkspaceIdToQuery(dataViewRepository.createQuery(), query.workspaceId)
   );
   const dataViews = await filterContainersByGrant(
     grant,
-    queriedDataViews.filter(
-      (view) => view.deletedAt === null && view.name.toLocaleLowerCase().includes(query.query.toLocaleLowerCase())
-    )
+    queriedDataViews.filter((view) => view.deletedAt === null && view.name.toLocaleLowerCase().includes(needle))
   );
   const sourceIds = [...new Set(dataViews.map((view) => view.dataSourceId))];
   const containerRepository = await getContainerRepository();
-  const sources =
-    sourceIds.length === 0
-      ? []
-      : await containerRepository.getByQuery(
-          addWorkspaceIdToQuery(containerRepository.createQuery().in('id', sourceIds), query.workspaceId)
-        );
-  const allowed = await filterContainersByGrant(
-    grant,
-    sources.filter((source) => source.type === 'data-source' && source.deletedAt === null)
-  );
-  const sourcesById = new Map(allowed.map((source) => [source.id, source]));
-  const needle = query.query.toLocaleLowerCase();
+  const sourcesById = new Map<string, string>();
+  const batchSize = 500;
+  for (let offset = 0; offset < sourceIds.length; offset += batchSize) {
+    const sources = await containerRepository.getByQuery(
+      addWorkspaceIdToQuery(
+        containerRepository
+          .createQuery()
+          .in('id', sourceIds.slice(offset, offset + batchSize))
+          .eq('type', 'data-source'),
+        query.workspaceId
+      )
+    );
+    const allowed = await filterContainersByGrant(
+      grant,
+      sources.filter((source) => source.deletedAt === null)
+    );
+    for (const source of allowed) sourcesById.set(source.id, source.name);
+  }
   const rank = (name: string) => {
     const value = name.toLocaleLowerCase();
     if (value === needle) {
@@ -167,7 +175,7 @@ async function queryDataViewSearchResults(
           id: view.id,
           name: view.name,
           dataSourceId: view.dataSourceId,
-          dataSourceName: sourcesById.get(view.dataSourceId)!.name,
+          dataSourceName: sourcesById.get(view.dataSourceId)!,
         },
       })),
   };

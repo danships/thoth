@@ -1,6 +1,8 @@
 import { cimd } from '@better-auth/cimd';
 import { fetchClientMetadataResource } from '@better-auth/cimd/node';
 import { mcp } from '@better-auth/mcp';
+import type { DBAdapter } from 'better-auth';
+import { APIError } from 'better-auth/api';
 import { jwt } from 'better-auth/plugins';
 import { resolveAppUrl } from '@/lib/environment/app-url';
 import type { getEnvironment } from '@/lib/environment';
@@ -10,6 +12,26 @@ import { pagesOAuthClientPolicy } from './pages-oauth-client-policy';
 export const PAGES_READ_SCOPE = 'pages:read';
 export const PAGES_MCP_PATH = '/api/mcp';
 export const PAGES_CONSENT_PATH = '/oauth/consent';
+export const PAGES_CONSENT_CLAIM = 'thoth_pages_consent_id';
+
+export async function findPagesConsentId(
+  adapter: Pick<DBAdapter, 'findMany'>,
+  userId: string,
+  clientId: string,
+  resource: string
+) {
+  const consents = await adapter.findMany<{ id: string; scopes: string[]; resources?: string[] }>({
+    model: 'oauthConsent',
+    limit: 2,
+    where: [
+      { field: 'clientId', value: clientId },
+      { field: 'userId', value: userId },
+    ],
+  });
+  const consent = consents.length === 1 ? consents[0] : undefined;
+  if (consent?.scopes.includes(PAGES_READ_SCOPE) && consent.resources?.includes(resource)) return consent.id;
+  return undefined;
+}
 
 export function getPagesOAuthSettings(environment: Awaited<ReturnType<typeof getEnvironment>>) {
   if (!environment.PAGES_MCP_ENABLED) return null;
@@ -69,6 +91,18 @@ export function pagesOAuthPlugins({
       scopes: [PAGES_READ_SCOPE],
       grantTypes: ['authorization_code'],
       accessTokenExpiresIn: 600,
+      extensions: [
+        {
+          claims: {
+            accessToken: async ({ ctx, user, client, scopes, resources }) => {
+              if (!user || !scopes.includes(PAGES_READ_SCOPE) || !resources?.includes(resource)) return {};
+              const consentId = await findPagesConsentId(ctx.context.adapter, user.id, client.clientId, resource);
+              if (!consentId) throw new APIError('BAD_REQUEST', { error: 'invalid_grant' });
+              return { [PAGES_CONSENT_CLAIM]: consentId };
+            },
+          },
+        },
+      ],
       allowDynamicClientRegistration: allowPreviewClientRegistration,
       allowUnauthenticatedClientRegistration: allowPreviewClientRegistration,
       clientRegistrationDefaultScopes: [PAGES_READ_SCOPE],

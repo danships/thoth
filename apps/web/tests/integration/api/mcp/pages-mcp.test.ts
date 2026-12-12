@@ -241,8 +241,20 @@ describe('read-only Pages MCP', () => {
       expect(clientInformation).not.toHaveProperty('client_secret');
       const wrongCallback = new URL(authorizationUrl!);
       wrongCallback.searchParams.set('redirect_uri', CALLBACK.replace('53217', '53218'));
-      const invalid = await fetch(wrongCallback, { redirect: 'manual' });
-      expect(invalid.headers.get('location') ?? '').not.toContain('127.0.0.1:53218');
+      for (const mode of ['same-origin', 'cors'] as const) {
+        const accept = mode === 'same-origin' ? 'text/html' : 'application/json';
+        const invalid = await fetch(wrongCallback, { headers: { accept }, mode, redirect: 'manual' });
+        expect(invalid.status).toBe(mode === 'same-origin' ? 302 : 200);
+        const location = invalid.headers.get('location');
+        const json = mode === 'cors' ? ((await invalid.json()) as { url?: string }) : undefined;
+        expect(mode === 'cors' ? json?.url : location).toBeTruthy();
+        for (const redirect of [location, json?.url]) {
+          if (!redirect) continue;
+          const target = new URL(redirect, getBaseUrl());
+          expect(target.origin).toBe(getBaseUrl());
+          expect(target.searchParams.get('error')).toBe('invalid_redirect');
+        }
+      }
     }
 
     const withoutPkce = new URL(authorizationUrl!);
@@ -322,21 +334,30 @@ describe('read-only Pages MCP', () => {
       expect(registration.ok).toBe(false);
       await expectStatus(fetch(resource()), 405);
 
+      await authorizeOwner();
       database
         .prepare('UPDATE oauthClient SET softwareId = ? WHERE clientId = ?')
         .run(PREVIEW_REGISTRATION_SOFTWARE_ID, clientId);
       try {
         const authorize = new URL('/api/auth/oauth2/authorize', getBaseUrl());
-        authorize.search = new URLSearchParams({
+        const parameters = new URLSearchParams({
           client_id: clientId,
           redirect_uri: CALLBACK,
           scope: SCOPE,
           resource: resource(),
           response_type: 'code',
-        }).toString();
-        const rejected = await fetch(authorize, { redirect: 'manual' });
-        expect(rejected.status).toBe(400);
-        expect(await rejected.json()).toMatchObject({ error: 'unauthorized_client' });
+          code_challenge: 'A'.repeat(43),
+          code_challenge_method: 'S256',
+        });
+        const headers = { cookie: ownerCookie, Origin: getBaseUrl(), Accept: 'application/json' };
+        const rejected = [
+          await fetch(`${authorize}?${parameters}`, { headers, redirect: 'manual' }),
+          await fetch(authorize, { method: 'POST', headers, body: parameters, redirect: 'manual' }),
+        ];
+        for (const response of rejected) {
+          expect(response.status).toBe(400);
+          expect(await response.json()).toMatchObject({ error: 'unauthorized_client' });
+        }
       } finally {
         database.prepare('UPDATE oauthClient SET softwareId = NULL WHERE clientId = ?').run(clientId);
       }
@@ -624,8 +645,21 @@ describe('read-only Pages MCP', () => {
       };
       expect(first.data.revisions).toMatchObject([{ id: ids[9] }]);
       database.prepare('DELETE FROM page_revision WHERE id = ?').run(ids[9]);
-      expect(await readTool(client, 'list_page_history', { ...query, cursor: first.data.nextCursor })).toMatchObject({
-        data: { revisions: [{ id: ids[8] }] },
+      let cursor: string | null = first.data.nextCursor;
+      for (const id of ids.slice(0, -1).toReversed()) {
+        expect(cursor).toBeTruthy();
+        const next = (await readTool(client, 'list_page_history', { ...query, cursor })) as {
+          data: { revisions: Array<{ id: string }>; nextCursor: string | null };
+        };
+        expect(next.data.revisions.map((revision) => revision.id)).toEqual([id]);
+        cursor = next.data.nextCursor;
+      }
+      expect(await readTool(client, 'get_page_revision', { id: page.id, revisionId: ids[8] })).toMatchObject({
+        data: { content: '', previousContent: '', isFirstRevision: false },
+      });
+      database.prepare('DELETE FROM page_revision WHERE id = ?').run(ids[7]);
+      expect(await readTool(client, 'get_page_revision', { id: page.id, revisionId: ids[8] })).toMatchObject({
+        data: { content: '', previousContent: null, isFirstRevision: false },
       });
       database.prepare('DELETE FROM page_revision WHERE id = ?').run(baseline!.id);
       expect(
@@ -638,18 +672,31 @@ describe('read-only Pages MCP', () => {
 
   test('ranks eligible saved views before applying the search limit', async () => {
     const workspaceId = SEED.workspace.id;
-    const needle = `rank-fixture-${randomUUID()}`;
-    const repository = await getDatabaseContext().getDataViewRepository();
+    const needle = `État-%_${randomUUID()}`;
+    const context = getDatabaseContext();
+    const [repository, containers] = await Promise.all([
+      context.getDataViewRepository(),
+      context.getContainerRepository(),
+    ]);
     const template = await repository.getById(SEED.filterSort.dataView.id);
     const { id: _id, ...view } = template!;
-    await repository.create({ ...view, name: `A ${needle}` });
+    const { id: _sourceId, ...source } = (await containers.getById(view.dataSourceId))!;
+    for (let index = 0; index < 501; index += 1) {
+      const { id: dataSourceId } = await containers.create(source);
+      await repository.create({ ...view, dataSourceId, name: `A ${needle}` });
+    }
     await repository.create({ ...view, name: needle, deletedAt: new Date().toISOString() });
     const exact = await repository.create({ ...view, name: needle });
 
     const client = await connectMcp(await authorizeOwner());
     try {
       expect(
-        await readTool(client, 'search_workspace', { workspaceId, query: needle, type: 'data-view', limit: 1 })
+        await readTool(client, 'search_workspace', {
+          workspaceId,
+          query: needle.toLocaleLowerCase(),
+          type: 'data-view',
+          limit: 1,
+        })
       ).toMatchObject({ data: { results: [{ dataView: { id: exact!.id } }] } });
     } finally {
       await client.close();
@@ -770,6 +817,15 @@ describe('read-only Pages MCP', () => {
       });
       expect(revocation.ok).toBe(true);
       await expectStatus(sendMcp(thirdToken), 401);
+      const newToken = await getAccessToken(SEED.thirdUser, thirdCookie);
+      const newClient = await connectMcp(newToken);
+      try {
+        const { tools } = await newClient.listTools();
+        expect(tools.map(({ name }) => name).toSorted()).toEqual(TOOLS);
+        await expectStatus(sendMcp(thirdToken), 401);
+      } finally {
+        await newClient.close();
+      }
     } finally {
       await client.close();
       await context.close();

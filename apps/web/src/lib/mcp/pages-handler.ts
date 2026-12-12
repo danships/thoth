@@ -5,7 +5,7 @@ import { APIError } from 'better-auth/api';
 import { createDpopReplayStore } from 'better-auth/oauth2';
 import { getPagesOAuthAuth } from '@/lib/auth/config';
 import { PREVIEW_REGISTRATION_SOFTWARE_ID } from '@/lib/auth/pages-oauth-client-policy';
-import { PAGES_READ_SCOPE } from '@/lib/auth/pages-oauth';
+import { findPagesConsentId, PAGES_CONSENT_CLAIM, PAGES_READ_SCOPE } from '@/lib/auth/pages-oauth';
 import { createPagesMcpServer } from './pages-tools';
 
 type PagesOAuth = NonNullable<Awaited<ReturnType<typeof getPagesOAuthAuth>>>;
@@ -37,18 +37,26 @@ async function createProtectedPagesHandler({ auth, settings }: PagesOAuth) {
       issuer,
       audience: resource,
       jwksUrl: `${issuer}/jwks`,
-      jwtVerifyOptions: { typ: 'at+jwt', requiredClaims: ['azp', 'sub', 'sid', 'exp'] },
+      jwtVerifyOptions: { typ: 'at+jwt', requiredClaims: ['azp', 'sub', 'sid', 'exp', PAGES_CONSENT_CLAIM] },
       requiredScopes,
       dpop: { replayStore: createDpopReplayStore(internalAdapter) },
     },
     async (request, claims) => {
       const { sub, azp, sid } = claims;
-      if (claims.aud !== resource || !sub || typeof azp !== 'string' || typeof sid !== 'string') return invalidGrant();
+      const tokenConsentId = claims[PAGES_CONSENT_CLAIM];
+      if (
+        claims.aud !== resource ||
+        !sub ||
+        typeof azp !== 'string' ||
+        typeof sid !== 'string' ||
+        typeof tokenConsentId !== 'string'
+      )
+        return invalidGrant();
       if (URL.canParse(azp) && !allowedClientMetadata.has(azp)) return invalidGrant();
 
       // The verified OAuth grant is independent of request cookies. Look up its live session,
       // client and consent so revocation takes effect even before the signed token expires.
-      const [session, client, consents] = await Promise.all([
+      const [session, client, consentId] = await Promise.all([
         adapter.findOne<{ expiresAt: Date }>({
           model: 'session',
           where: [
@@ -60,24 +68,15 @@ async function createProtectedPagesHandler({ auth, settings }: PagesOAuth) {
           model: 'oauthClient',
           where: [{ field: 'clientId', value: azp }],
         }),
-        adapter.findMany<{ scopes: string[]; resources?: string[] }>({
-          model: 'oauthConsent',
-          limit: 2,
-          where: [
-            { field: 'clientId', value: azp },
-            { field: 'userId', value: sub },
-          ],
-        }),
+        findPagesConsentId(adapter, sub, azp, resource),
       ]);
-      const consent = consents.length === 1 ? consents[0] : undefined;
       if (
         !session ||
         session.expiresAt <= new Date() ||
         !client ||
         client.disabled ||
         (!allowPreviewClientRegistration && client.softwareId === PREVIEW_REGISTRATION_SOFTWARE_ID) ||
-        !consent?.scopes.includes(PAGES_READ_SCOPE) ||
-        !consent.resources?.includes(resource)
+        consentId !== tokenConsentId
       )
         return invalidGrant();
 

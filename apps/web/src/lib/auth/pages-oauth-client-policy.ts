@@ -62,7 +62,9 @@ export function pagesOAuthClientPolicy({ resource, scope, allowPreviewClientRegi
             (request.path === '/oauth2/authorize' || request.path === '/oauth2/token'),
           handler: createAuthMiddleware(async (request) => {
             const clientId =
-              request.path === '/oauth2/authorize' ? request.query?.['client_id'] : request.body?.client_id;
+              request.path === '/oauth2/token' || request.method === 'POST'
+                ? request.body?.client_id
+                : request.query?.['client_id'];
             if (typeof clientId !== 'string') return;
             const client = await request.context.adapter.findOne<{ softwareId?: string }>({
               model: 'oauthClient',

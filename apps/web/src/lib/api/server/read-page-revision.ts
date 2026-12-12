@@ -2,6 +2,7 @@ import { hasCompleteContentChain, readPageRevisionSnapshot } from '@thoth/databa
 import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
 import { assertGrantAllowsContainerForSession } from '@/lib/auth/access-grant';
 import { dataSourceRetriever } from '@/lib/database/retrievers/data-source-retriever';
+import { ForbiddenError } from '@/lib/errors/forbidden-error';
 import { NotFoundError } from '@/lib/errors/not-found-error';
 import { reconstructAt, reconstructValuesAt } from '@thoth/shared';
 import { type GetPageRevisionParameters, type GetPageRevisionResponse } from '@/types/api/endpoints/get-page-revision';
@@ -15,7 +16,7 @@ export async function readPageRevision(
   await assertGrantAllowsContainerForSession(session, authorizedPage);
 
   const snapshot = await readPageRevisionSnapshot(authorizedPage, params.revisionId);
-  if (!snapshot) {
+  if (!snapshot || snapshot.page.parentId !== authorizedPage.parentId) {
     throw new NotFoundError('Revision not found', true);
   }
   const { page, revision, revisions } = snapshot;
@@ -25,12 +26,18 @@ export async function readPageRevision(
       throw new NotFoundError('Revision not found', true);
     }
 
+    const previousSequence = revision.previousSequence;
+    const predecessor = revisions.find(({ sequence }) => sequence === previousSequence);
+    const previousContent =
+      predecessor && hasCompleteContentChain(revisions, predecessor.id)
+        ? reconstructAt(revisions, predecessor.sequence)
+        : null;
     return {
       target: 'content',
       sequence: revision.sequence,
       content: reconstructAt(revisions, revision.sequence),
-      previousContent: revision.previousSequence === null ? '' : reconstructAt(revisions, revision.previousSequence),
-      isFirstRevision: revision.previousSequence === null,
+      previousContent: previousSequence === null ? '' : previousContent,
+      isFirstRevision: previousSequence === null,
     };
   }
 
@@ -41,9 +48,12 @@ export async function readPageRevision(
   if (page.parentId) {
     try {
       const dataSource = await dataSourceRetriever.retrieveDataSource(page.parentId, session.user.id);
-      columns = dataSource.columns.map((column) => ({ id: column.id, name: column.name }));
+      if (dataSource.workspaceId === page.workspaceId) {
+        await assertGrantAllowsContainerForSession(session, dataSource);
+        columns = dataSource.columns.map((column) => ({ id: column.id, name: column.name }));
+      }
     } catch (error) {
-      if (!(error instanceof NotFoundError)) {
+      if (!(error instanceof NotFoundError || error instanceof ForbiddenError)) {
         throw error;
       }
     }
