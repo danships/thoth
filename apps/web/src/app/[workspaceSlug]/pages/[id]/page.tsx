@@ -16,8 +16,8 @@ import {
   Title,
   Tooltip,
 } from '@mantine/core';
-import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { Activity, useCallback, useEffect, useRef, useState } from 'react';
 import { useDisclosure } from '@mantine/hooks';
 import { mutate as mutateGlobal } from 'swr';
 import { usePageDetails } from '@/lib/hooks/api/use-page-details';
@@ -28,7 +28,6 @@ import { ViewCreator } from '@/components/organisms/view-creator';
 import { DataViewRender } from '@/components/organisms/data-view-render';
 import { ViewTabActionsMenu } from '@/components/molecules/view-tab-actions-menu';
 import { GetDataViewsResponse } from '@/types/api';
-import { useSearchParams } from 'next/navigation';
 import { useUpdatePage } from '@/lib/hooks/api/use-update-page';
 import { useSetPageContent } from '@/lib/hooks/api/use-set-page-content';
 import { useNotification } from '@/lib/hooks/use-notification';
@@ -51,7 +50,7 @@ import { extractPageId } from '@/lib/utils/page-url';
 import styles from './page.module.css';
 
 // Labels the currently selected tab for the document title (THOTH-046): the two built-in tabs
-// ("Contents", the default, and "Sub Pages") get a fixed label, anything else is a named
+// ("Contents" and "Sub Pages") get a fixed label, anything else is a named
 // `DataView` id looked up in the page's view list.
 function getSelectedViewLabel(selectedView: string, views: GetDataViewsResponse | undefined): string | undefined {
   if (selectedView === 'contents') {
@@ -71,23 +70,52 @@ export default function PageDetailsPage() {
   const pageId = extractPageId(`${parameters['id']}`);
 
   const router = useRouter();
+  const pathname = usePathname();
   const searchParameters = useSearchParams();
-
-  const selectedView = searchParameters.get('v') ?? 'contents';
+  const requestedView = searchParameters.get('v');
+  const entryUrl = `${pathname}?${searchParameters}`;
 
   const { data: pageDetails, isLoading, error, mutate } = usePageDetails(pageId);
   const { data: breadcrumbs, isLoading: isLoadingBreadcrumbs } = usePageBreadcrumbs(pageId);
 
   const hasSubpages = pageDetails?.hasChildren ?? false;
+  const detailsReady = !isLoading && !error && pageDetails?.page.id === pageId;
+
+  // Capture the default on the first successful render of this entry. Saves and SWR
+  // revalidation must leave a bare-URL Contents selection in place until navigation.
+  const [entry, setEntry] = useState<{ url: string; defaultView: string | null }>({
+    url: entryUrl,
+    defaultView: null,
+  });
+  let defaultView = entry.url === entryUrl ? entry.defaultView : null;
+  if (defaultView === null && !requestedView && detailsReady) {
+    defaultView =
+      hasSubpages && !pageDetails.content?.trim()
+        ? SUBPAGES_TAB_VALUE
+        : (pageDetails.views?.[0]?.id ?? requestedView ?? 'contents');
+  }
+  if (entry.url !== entryUrl || entry.defaultView !== defaultView) {
+    setEntry({ url: entryUrl, defaultView });
+  }
+
+  const selectedView = requestedView || defaultView || (requestedView ?? 'contents');
+  const staleSubpages = detailsReady && selectedView === SUBPAGES_TAB_VALUE && !hasSubpages;
+  const resolvedView = staleSubpages ? 'contents' : selectedView;
+  const replacementView =
+    staleSubpages || (detailsReady && !requestedView && resolvedView && resolvedView !== 'contents')
+      ? resolvedView
+      : null;
 
   // The selected view (if any) is appended to the page name in the document title (THOTH-046)
   // — "Contents" and "Sub Pages" are the two built-in tabs, everything else is a named
   // `DataView`. Falls back to a stable "Page" title while `pageDetails` (and thus the view
   // list) hasn't loaded yet, or failed to load, so a stale title from a previous page never
   // lingers.
-  const selectedViewLabel = getSelectedViewLabel(selectedView, pageDetails?.views);
+  const selectedViewLabel = getSelectedViewLabel(resolvedView, pageDetails?.views);
   useDocumentTitle(
-    pageDetails?.page.name ? [pageDetails.page.name, selectedViewLabel].filter(Boolean).join(' - ') : 'Page'
+    detailsReady && pageDetails.page.name
+      ? [pageDetails.page.name, selectedViewLabel].filter(Boolean).join(' - ')
+      : 'Page'
   );
 
   // Reflects the open page's emoji as the browser tab favicon (THOTH-068), restoring the
@@ -125,24 +153,11 @@ export default function PageDetailsPage() {
     })();
   }, [pageId, registerAccess, workspaceId]);
 
-  // Auto-select first view if views exist and no view is selected
   useEffect(() => {
-    if (pageDetails?.views && pageDetails.views.length > 0 && !searchParameters.get('v')) {
-      const firstView = pageDetails.views[0];
-      if (firstView) {
-        router.replace(`?v=${firstView.id}`);
-      }
+    if (replacementView !== null) {
+      router.replace(`?v=${replacementView}`);
     }
-  }, [pageDetails, searchParameters, router]);
-
-  // Guard against a stale/hand-crafted `?v=subpages` when the page turns out to have no
-  // direct children (e.g. its last child was deleted since the URL was bookmarked): redirect
-  // back to Contents rather than rendering a missing panel.
-  useEffect(() => {
-    if (pageDetails && !hasSubpages && searchParameters.get('v') === SUBPAGES_TAB_VALUE) {
-      router.replace('?v=contents');
-    }
-  }, [pageDetails, hasSubpages, searchParameters, router]);
+  }, [entryUrl, replacementView, router]);
 
   // Sync the contentEditable title when pageDetails changes (e.g., after update)
   useEffect(() => {
@@ -168,7 +183,7 @@ export default function PageDetailsPage() {
     const observer = new ResizeObserver(updateOverflow);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [pageDetails?.views, hasSubpages, selectedView]);
+  }, [pageDetails?.views, hasSubpages, resolvedView]);
 
   const updateContent = useCallback(
     async (content: string) => {
@@ -404,7 +419,9 @@ export default function PageDetailsPage() {
           )}
           <Box className={styles['tabsWrapper'] ?? ''}>
             <Tabs
-              value={selectedView}
+              value={resolvedView}
+              // Keep the editor ref available to the page menu's Markdown import on any tab.
+              keepMountedMode="display-none"
               onChange={(value) => router.replace(`?v=${value}`)}
               className={styles['tabs'] ?? ''}
             >
@@ -423,7 +440,7 @@ export default function PageDetailsPage() {
                     // misannounce or omit (see ViewTabActionsMenu).
                     <Box key={view.id} style={{ display: 'inline-flex', alignItems: 'center' }}>
                       <Tabs.Tab value={view.id}>{view.name}</Tabs.Tab>
-                      {selectedView === view.id && (
+                      {resolvedView === view.id && (
                         <ViewTabActionsMenu
                           viewName={view.name}
                           duplicating={duplicatingViewId === view.id}
@@ -475,15 +492,17 @@ export default function PageDetailsPage() {
 
               {hasSubpages && (
                 <Tabs.Panel value={SUBPAGES_TAB_VALUE} className={styles['tabsPanel'] ?? ''}>
-                  {/* Only mounted while the tab is active (Mantine only renders the active
-                      panel's children by default), so `usePagesByParent` fires lazily. */}
-                  <PageSubpagesList pageId={pageId} />
+                  <Activity mode={resolvedView === SUBPAGES_TAB_VALUE ? 'visible' : 'hidden'}>
+                    <PageSubpagesList pageId={pageId} />
+                  </Activity>
                 </Tabs.Panel>
               )}
 
               {pageDetails.views?.map((view) => (
                 <Tabs.Panel key={view.id} value={view.id} className={styles['tabsPanel'] ?? ''}>
-                  <DataViewRender view={view} onViewChange={() => mutate()} />
+                  <Activity mode={resolvedView === view.id ? 'visible' : 'hidden'}>
+                    <DataViewRender view={view} onViewChange={() => mutate()} />
+                  </Activity>
                 </Tabs.Panel>
               ))}
             </Tabs>
