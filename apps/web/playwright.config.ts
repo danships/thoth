@@ -52,8 +52,8 @@ export default defineConfig({
     // behind, making supposedly isolated E2E cases depend on earlier invocations.
     command: 'cd ../.. && rm -f /tmp/thoth-e2e.db /tmp/thoth-e2e.db-shm /tmp/thoth-e2e.db-wal && pnpm run dev',
     url: 'http://localhost:3000',
-    reuseExistingServer: !process.env['CI'],
+    reuseExistingServer: false,
     timeout: 120_000,
-    env: { NODE_ENV: 'test' },
+    env: { NODE_ENV: 'test', PAGES_MCP_ENABLED: 'true' },
   },
 });

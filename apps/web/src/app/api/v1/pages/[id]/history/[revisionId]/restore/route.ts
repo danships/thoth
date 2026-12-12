@@ -7,9 +7,7 @@ import { scheduleNotifyPageChange } from '@/lib/webhooks/notify-service';
 import { toWebhookActor } from '@/lib/webhooks/actor';
 import { scheduleNotificationDispatch } from '@/lib/notifications/notify-service';
 import { schedulePageSearchSync } from '@/lib/search/notify-service';
-import { reconstructAt, reconstructValuesAt } from '@thoth/shared';
-import { recordContentRevision, recordValuesRevision } from '@thoth/database';
-import type { PageValue } from '@/types/schemas/entities/container';
+import { savePageWithRevision } from '@thoth/database';
 import {
   restorePageRevisionParametersSchema,
   type RestorePageRevisionParameters,
@@ -21,100 +19,40 @@ export const POST = apiRoute<RestorePageRevisionResponse, undefined, RestorePage
     expectedParamsSchema: restorePageRevisionParametersSchema,
   },
   async ({ params }, session) => {
-    const containerRepository = await getContainerRepository();
     const page = await pageRetriever.retrievePage(params.id, session.user.id);
     await assertGrantAllowsContainerForSession(session, page, { mutating: true });
 
     const repository = await getPageRevisionRepository();
-    const revision = await repository.getOneByQuery(repository.createQuery().eq('id', params.revisionId));
-
-    if (!revision || revision.containerId !== params.id) {
-      throw new NotFoundError('Revision not found', true);
-    }
-
-    if (revision.target === 'content') {
-      const revisions = await repository.getByQuery(
-        repository.createQuery().eq('containerId', params.id).eq('target', 'content').sort('sequence', 'asc')
-      );
-      const restoredContent = reconstructAt(revisions, revision.sequence);
-
-      const updatedPage = await containerRepository.update({
-        ...page,
-        content: restoredContent,
-        lastUpdated: new Date().toISOString(),
-      });
-
-      // Restore is append-only and traceable — it goes through the normal recording path so a
-      // new revision ("restored to sequence N") shows up at the top of the timeline.
-      await recordContentRevision({ page, newContent: restoredContent, author: session.user.id });
-
-      scheduleNotifyPageChange('page.updated', updatedPage, toWebhookActor(session));
-      scheduleNotificationDispatch('page.updated', updatedPage, toWebhookActor(session));
-      schedulePageSearchSync(updatedPage);
-
-      const contentRevisions = await repository.getByQuery(
-        repository.createQuery().eq('containerId', params.id).eq('target', 'content').sort('sequence', 'desc').limit(1)
-      );
-
-      return { target: 'content', sequence: contentRevisions[0]?.sequence ?? revision.sequence };
-    }
-
-    const valuesRevisions = await repository.getByQuery(
-      repository.createQuery().eq('containerId', params.id).eq('target', 'values').sort('sequence', 'asc')
+    const revision = await repository.getOneByQuery(
+      repository.createQuery().eq('id', params.revisionId).eq('containerId', page.id)
     );
-    const reconstructedValues = reconstructValuesAt(page.values ?? {}, valuesRevisions, revision.sequence);
+    if (!revision) throw new NotFoundError('Revision not found', true);
 
-    // Drop columns that no longer exist on the parent data source (a values restore should
-    // never resurrect a stale column id the values route itself would reject going forward).
-    // `page.parentId` can point at either a plain page or a data source — only data sources
-    // carry `columns`, so the filter only applies when the resolved parent is one.
-    let filteredValues = reconstructedValues;
-    if (page.parentId) {
-      const parentContainer = await containerRepository.getOneByQuery(
-        containerRepository.createQuery().eq('id', page.parentId)
+    // Keep removed data source columns out of restored values.
+    let validColumnIds: Set<string> | undefined;
+    if (revision.target === 'values' && page.parentId) {
+      const containerRepository = await getContainerRepository();
+      const parent = await containerRepository.getOneByQuery(
+        containerRepository.createQuery().eq('id', page.parentId).eq('workspaceId', page.workspaceId)
       );
-      if (parentContainer?.type === 'data-source') {
-        const validColumnIds = new Set((parentContainer.columns ?? []).map((column) => column.id));
-        filteredValues = Object.fromEntries(
-          Object.entries(reconstructedValues).filter(([columnId]) => validColumnIds.has(columnId))
-        );
+      if (parent?.type === 'data-source') {
+        validColumnIds = new Set(parent.columns.map((column) => column.id));
       }
     }
 
-    const changed: Record<string, PageValue | null> = {};
-    for (const [columnId, value] of Object.entries(filteredValues)) {
-      if (JSON.stringify(page.values?.[columnId] ?? null) !== JSON.stringify(value)) {
-        changed[columnId] = value;
-      }
-    }
-    // Columns present on the page now but dropped by the restore (either filtered out above, or
-    // simply absent from the reconstructed historical state) are removals — the update below
-    // writes `filteredValues` as the complete value set, so without recording these the removal
-    // is silently unrecoverable and missing from the timeline summary.
-    for (const columnId of Object.keys(page.values ?? {})) {
-      if (!(columnId in filteredValues)) {
-        changed[columnId] = null;
-      }
-    }
-
-    const updatedPage = await containerRepository.update({
-      ...page,
-      values: filteredValues,
-      lastUpdated: new Date().toISOString(),
+    const saved = await savePageWithRevision({
+      page,
+      author: session.user.id,
+      target: revision.target,
+      restore: { id: revision.id, ...(validColumnIds ? { validColumnIds } : {}) },
     });
-
-    if (Object.keys(changed).length > 0) {
-      await recordValuesRevision({ page, changed, author: session.user.id });
-    }
+    if (!saved) throw new NotFoundError('Revision not found', true);
+    const { page: updatedPage } = saved;
 
     scheduleNotifyPageChange('page.updated', updatedPage, toWebhookActor(session));
     scheduleNotificationDispatch('page.updated', updatedPage, toWebhookActor(session));
     schedulePageSearchSync(updatedPage);
 
-    const newHeadValuesRevisions = await repository.getByQuery(
-      repository.createQuery().eq('containerId', params.id).eq('target', 'values').sort('sequence', 'desc').limit(1)
-    );
-
-    return { target: 'values', sequence: newHeadValuesRevisions[0]?.sequence ?? revision.sequence };
+    return { target: revision.target, sequence: saved.sequence ?? revision.sequence };
   }
 );

@@ -29,6 +29,9 @@
     "db:seed": "sh scripts/db-seed.sh"
   },
   "dependencies": {
+    "@better-auth/cimd": "1.7.15",
+    "@better-auth/mcp": "1.7.15",
+    "@better-auth/oauth-provider": "1.7.15",
     "@blocknote/core": "^0.51.4",
     "@blocknote/mantine": "^0.51.4",
     "@blocknote/react": "^0.51.4",
@@ -40,6 +43,7 @@
     "@mantine/hooks": "^9.4.1",
     "@mantine/modals": "^9.4.1",
     "@mantine/notifications": "^9.4.1",
+    "@modelcontextprotocol/server": "2.5.0",
     "@nanostores/react": "^1.1.0",
     "@tabler/icons-react": "^3.44.0",
     "@thoth/database": "workspace:*",
@@ -47,7 +51,7 @@
     "@thoth/shared": "workspace:*",
     "@thoth/storage": "workspace:*",
     "axios": "^1.21.0",
-    "better-auth": "^1.7.14",
+    "better-auth": "1.7.15",
     "better-sqlite3": "^12.11.1",
     "diff-match-patch": "^1.0.5",
     "dotenv": "^17.4.2",
@@ -68,6 +72,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.5",
+    "@modelcontextprotocol/client": "2.5.0",
     "@next/eslint-plugin-next": "^16.2.10",
     "@playwright/test": "^1.53.0",
     "@readme/openapi-parser": "^6.3.0",

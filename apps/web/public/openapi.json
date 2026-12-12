@@ -3941,7 +3941,7 @@
     "/pages/{id}/history/{revisionId}": {
       "get": {
         "operationId": "getPageRevision",
-        "summary": "Reconstruct a page revision and diff it against its previous revision",
+        "summary": "Reconstruct a page revision and provide its predecessor when available",
         "tags": [
           "Pages"
         ],
@@ -3982,7 +3982,15 @@
                               "type": "string"
                             },
                             "previousContent": {
-                              "type": "string"
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Null when the predecessor is unavailable for comparison."
                             },
                             "isFirstRevision": {
                               "type": "boolean"

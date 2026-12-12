@@ -17,6 +17,9 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # Keep the MCP plugin, its OAuth provider, and their shared Better Auth core on the app's release.
+  '@better-auth/mcp>@better-auth/oauth-provider': '1.7.15'
+  '@better-auth/core': '1.7.15'
   body-parser@>=2.2.0 <2.2.1: '>=2.2.1'
   mdast-util-to-hast@>=13.0.0 <13.2.1: '>=13.2.1'
   qs@<6.14.1: '>=6.14.1'

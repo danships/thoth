@@ -6,7 +6,7 @@ import { useMemo } from 'react';
 import styles from './markdown-diff-view.module.css';
 
 type MarkdownDiffViewProperties = {
-  before: string;
+  before: string | null;
   after: string;
 };
 
@@ -16,11 +16,23 @@ type MarkdownDiffViewProperties = {
 // raw before/after text (see `GetPageRevisionResponse`).
 export function MarkdownDiffView({ before, after }: MarkdownDiffViewProperties) {
   const ops = useMemo(() => {
+    if (before === null) return [];
     const dmp = new DiffMatchPatch();
     const diffs = dmp.diff_main(before, after);
     dmp.diff_cleanupSemantic(diffs);
     return diffs;
   }, [before, after]);
+
+  if (before === null) {
+    return (
+      <>
+        <Text c="dimmed" size="sm" mb="sm">
+          The previous revision is unavailable for comparison.
+        </Text>
+        <Box className={styles['diff']}>{after}</Box>
+      </>
+    );
+  }
 
   if (before === after) {
     return (

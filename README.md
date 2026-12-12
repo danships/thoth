@@ -48,6 +48,8 @@ verbatim from `environmentSchema` to avoid drift):
 | `LOG_LEVEL` | No | `info` | Logging verbosity: `error`, `warn`, `info`, `http`, `debug`, `trace`. |
 | `BETTER_AUTH_SECRET` | Yes | — | Secret used by `better-auth` for session/auth handling. |
 | `APP_URL` | No | `http://localhost:${PORT ?? 3000}` | The public, absolute base URL Thoth is served at (e.g. `https://thoth.example.com`). Explicitly wired into `better-auth`'s `baseURL`/`trustedOrigins` instead of relying on request-header inference. **Must be set in production** — see "Production deployment" below. No trailing slash. |
+| `PAGES_MCP_ENABLED` | No | `false` | Enables the OAuth-protected [read-only Pages MCP server](docs/PAGES_MCP.md). |
+| `PAGES_MCP_CLIENT_METADATA_URLS` | No | Empty | Comma-separated HTTPS client metadata URLs approved for Pages MCP client discovery. |
 | `OIDC_CLIENT_ID` | No | — | OIDC client id. If all four `OIDC_*` vars are set, OIDC login is used; otherwise credentials (email/password) auth is used. |
 | `OIDC_CLIENT_SECRET` | No | — | OIDC client secret. |
 | `OIDC_DISCOVERY_URL` | No | — | OIDC discovery document URL. |

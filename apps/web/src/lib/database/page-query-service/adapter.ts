@@ -33,6 +33,9 @@ export type PageQueryEngineAdapter = {
    * they're case-insensitive; empty string if the engine's default collation already is. */
   stringCollation(): string;
 
+  /** Applies a case-sensitive byte comparison to the fractional manual-order key. */
+  manualOrderExpression(): string;
+
   /** Normalizes a filter value into a shape this engine's driver can bind as a query parameter
    * (e.g. SQLite can't bind raw JS booleans). */
   normalizeFilterValue(value: unknown): unknown;

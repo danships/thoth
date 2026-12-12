@@ -6,6 +6,7 @@ import type { OperationRegistry } from './types';
  *
  * Intentionally excluded:
  * - `src/app/api/auth/[...auth]/route.ts`: Better Auth catch-all handler, not wrapped by `apiRoute`.
+ * - `/api/mcp` and `/.well-known/oauth-*`: OAuth metadata and MCP JSON-RPC transport.
  * - `src/app/api/health/route.ts`: operational health probe, not part of the product API surface.
  * - `POST /files` and `GET /files/{id}/content` (`src/app/api/v1/files/route.ts`,
  *   `src/app/api/v1/files/[id]/content/route.ts`): manual handlers (multipart request body /
@@ -286,7 +287,7 @@ export const operations = [
     path: '/pages/{id}/history/{revisionId}',
     method: 'get',
     operationId: 'getPageRevision',
-    summary: 'Reconstruct a page revision and diff it against its previous revision',
+    summary: 'Reconstruct a page revision and provide its predecessor when available',
     tags: ['Pages'],
     auth: 'sessionOrApiKey',
     params: api.getPageRevisionParametersSchema,

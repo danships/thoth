@@ -1,7 +1,7 @@
 import type { Migration, SuperSave } from 'supersave';
 import type { Database } from 'better-sqlite3';
 import type { Pool } from 'mysql2/promise';
-import { BETTER_AUTH_SQLITE_SQL, BETTER_AUTH_MYSQL_SQL } from './better-auth.js';
+import { BETTER_AUTH_SQLITE_SQL, BETTER_AUTH_MYSQL_SQL, runMySqlAuthMigration } from './better-auth.js';
 import { backfillSoftDeleteFields } from './soft-delete-backfill.js';
 import { backfillWorkspaces } from './workspace-backfill.js';
 import { backfillWorkspaceStorageQuota } from './workspace-storage-quota-backfill.js';
@@ -26,15 +26,7 @@ export const migrations: Migration[] = [
     name: 'better-auth-tables',
     engine: 'mysql',
     run: async (superSave: SuperSave) => {
-      const pool = superSave.getConnection<Pool>();
-      // MySQL requires executing statements one at a time
-      const statements = BETTER_AUTH_MYSQL_SQL.split(';')
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-
-      for (const statement of statements) {
-        await pool.query(statement);
-      }
+      await runMySqlAuthMigration(superSave.getConnection<Pool>(), BETTER_AUTH_MYSQL_SQL);
     },
   },
   {
