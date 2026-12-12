@@ -115,7 +115,6 @@ jobs:
           key: ${{ secrets.THOTH_PREVIEW_VM_SSH_KEY }}
           timeout: 120s
           command_timeout: 10m
-          script_stop: true
           script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }}
 
       - name: Wait before deploy retry
@@ -135,7 +134,6 @@ jobs:
           key: ${{ secrets.THOTH_PREVIEW_VM_SSH_KEY }}
           timeout: 120s
           command_timeout: 10m
-          script_stop: true
           script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }}
 
       - name: Wait before final deploy retry
@@ -154,7 +152,6 @@ jobs:
           key: ${{ secrets.THOTH_PREVIEW_VM_SSH_KEY }}
           timeout: 120s
           command_timeout: 10m
-          script_stop: true
           script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }}
 
       - name: Skip deploy (VM secrets not configured)
