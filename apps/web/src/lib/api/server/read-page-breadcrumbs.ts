@@ -1,7 +1,7 @@
 import { getContainerRepository } from '@/lib/database';
 import { addWorkspaceIdToQuery } from '@/lib/database/helpers';
 import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
-import { assertGrantAllowsContainerForSession } from '@/lib/auth/access-grant';
+import { assertGrantAllowsContainerForSession, filterContainersByGrantForSession } from '@/lib/auth/access-grant';
 import { resolveHostPageIdsForDataSource } from '@thoth/database';
 import type { Container, PageContainer } from '@thoth/database/types';
 import type { GetPageBreadcrumbsParameters, GetPageBreadcrumbsResponse, Page } from '@/types/api';
@@ -15,14 +15,23 @@ import type { ContentAccessActor } from '@/lib/auth/session';
  * This looks up a page that hosts the given data source so breadcrumb traversal can continue
  * past the data source and up to that page (and its own ancestors).
  */
-async function findHostPageForDataSource(dataSourceId: string, workspaceId: string): Promise<PageContainer | null> {
-  const [hostPageId] = await resolveHostPageIdsForDataSource(dataSourceId, workspaceId);
-  if (!hostPageId) return null;
+async function findHostPageForDataSource(
+  dataSourceId: string,
+  workspaceId: string,
+  session: ContentAccessActor
+): Promise<PageContainer | null> {
+  const hostPageIds = await resolveHostPageIdsForDataSource(dataSourceId, workspaceId);
+  if (hostPageIds.length === 0) return null;
   const containerRepository = await getContainerRepository();
-  const hostPage = await containerRepository.getOneByQuery(
-    containerRepository.createQuery().eq('id', hostPageId).eq('workspaceId', workspaceId)
+  const candidates = await containerRepository.getByQuery(
+    containerRepository.createQuery().in('id', hostPageIds).eq('workspaceId', workspaceId)
   );
-  return hostPage?.type === 'page' && !hostPage.deletedAt ? hostPage : null;
+  const visible = await filterContainersByGrantForSession(
+    session,
+    candidates.filter((row): row is PageContainer => row.type === 'page' && !row.deletedAt)
+  );
+  const byId = new Map(visible.map((row) => [row.id, row]));
+  return hostPageIds.map((id) => byId.get(id)).find((row) => row !== undefined) ?? null;
 }
 
 export async function readPageBreadcrumbs(
@@ -50,6 +59,10 @@ export async function readPageBreadcrumbs(
     visitedIds.add(currentContainer.id);
 
     if (currentContainer.type === 'page') {
+      if (currentContainer.id !== startingPage.id) {
+        const [visible] = await filterContainersByGrantForSession(session, [currentContainer]);
+        if (!visible) break;
+      }
       // Add current page to breadcrumb (will be reversed at the end)
       breadcrumbs.push({
         id: currentContainer.id,
@@ -86,7 +99,7 @@ export async function readPageBreadcrumbs(
     } else {
       // Data sources have no `page` ancestor via parentId — look up the page hosting it
       // via its views instead.
-      currentContainer = await findHostPageForDataSource(currentContainer.id, startingPage.workspaceId);
+      currentContainer = await findHostPageForDataSource(currentContainer.id, startingPage.workspaceId, session);
     }
   }
 

@@ -394,6 +394,139 @@ describe('read-only Pages MCP', () => {
     expect(snapshotPages(database, ids)).toEqual(before);
   });
 
+  test.each([
+    ['scope', 'pages:write', 'invalid_scope'],
+    ['resource', 'https://other.example.test/api/mcp', 'invalid_target'],
+  ])('returns %s errors with state only to a validated OAuth callback', async (parameter, invalid, error) => {
+    const state = randomUUID();
+    const authorize = new URL('/api/auth/oauth2/authorize', getBaseUrl());
+    authorize.search = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: CALLBACK,
+      response_type: 'code',
+      scope: SCOPE,
+      resource: resource(),
+      state,
+      [parameter]: invalid,
+    }).toString();
+    const response = await fetch(authorize, { redirect: 'manual' });
+    const callback = await redirectTarget(response);
+    expect(callback?.href.split('?', 1)[0]).toBe(CALLBACK);
+    expect(callback?.searchParams.get('error')).toBe(error);
+    expect(callback?.searchParams.get('state')).toBe(state);
+    expect(callback?.searchParams.has('code')).toBe(false);
+
+    for (const [field, value] of [
+      ['client_id', randomUUID()],
+      ['redirect_uri', 'https://unregistered.example.test/callback'],
+    ]) {
+      const request = new URL(authorize);
+      request.searchParams.set(field!, value!);
+      const rejected = await fetch(request, { redirect: 'manual' });
+      expect(rejected.status).toBe(400);
+      expect(rejected.headers.has('location')).toBe(false);
+      expect(await rejected.json()).toEqual({ error });
+    }
+  });
+
+  test('paginates an unconfigured saved view and parses false inclusion flags explicitly', async () => {
+    const client = await connectMcp(await authorizeOwner());
+    try {
+      const query = { viewId: SEED.filterSort.dataView.id, includeValues: 'false', limit: 1 };
+      const first = (await readTool(client, 'list_pages', query)) as {
+        data: Array<{ page: { id: string }; values?: unknown }>;
+        pagination: { hasMore: boolean; nextCursor: string };
+      };
+      expect(first.data).toHaveLength(1);
+      expect(first.data[0]).not.toHaveProperty('values');
+      expect(first.pagination).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+      const second = await readTool(client, 'list_pages', { ...query, cursor: first.pagination.nextCursor });
+      expect(second).toMatchObject({ data: [{ page: { id: expect.any(String) } }] });
+      expect(second).not.toMatchObject({ data: [{ page: { id: first.data[0]!.page.id } }] });
+      expect(await client.callTool({ name: 'list_pages', arguments: { ...query, cursor: 'invalid' } })).toMatchObject({
+        isError: true,
+        structuredContent: { status: 400 },
+      });
+
+      const result = await readTool(client, 'get_page', {
+        id: first.data[0]!.page.id,
+        includeContent: 'false',
+        includeValues: false,
+        includeColumns: 'false',
+      });
+      for (const property of ['content', 'values', 'columns']) {
+        expect(result).not.toHaveProperty(`data.${property}`);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('continues history through equal timestamps after the cursor revision is removed', async () => {
+    const workspaceId = SEED.workspace.id;
+    const page = await getData<{ id: string }>(
+      await owner.post('/api/v1/pages', { name: 'History cursor fixture', workspaceId, emoji: null, parentId: null })
+    );
+    await expectStatus(owner.post(`/api/v1/pages/${page.id}/content`, { content: 'Fixture content' }), 204);
+    const [baseline, edit] = database
+      .prepare('SELECT id, contents FROM page_revision WHERE containerId = ? ORDER BY sequence')
+      .all(page.id) as Array<{ id: string; contents: string }>;
+    const insert = database.prepare('INSERT INTO page_revision (id, contents) VALUES (?, ?)');
+    const ids = Array.from({ length: 10 }, (_, index) => `rev-${page.id}-${index}`);
+    database.transaction(() => {
+      for (const [index, id] of ids.entries()) {
+        insert.run(
+          id,
+          JSON.stringify({
+            ...JSON.parse(baseline!.contents),
+            sequence: index + 3,
+            previousSequence: index + 2,
+            createdAt: '2029-01-01T00:00:00.000Z',
+          })
+        );
+      }
+    })();
+
+    const client = await connectMcp(await authorizeOwner());
+    try {
+      const query = { id: page.id, limit: 1 };
+      const first = (await readTool(client, 'list_page_history', query)) as {
+        data: { revisions: Array<{ id: string }>; nextCursor: string };
+      };
+      expect(first.data.revisions).toMatchObject([{ id: ids[9] }]);
+      database.prepare('DELETE FROM page_revision WHERE id = ?').run(ids[9]);
+      expect(await readTool(client, 'list_page_history', { ...query, cursor: first.data.nextCursor })).toMatchObject({
+        data: { revisions: [{ id: ids[8] }] },
+      });
+      database.prepare('DELETE FROM page_revision WHERE id = ?').run(baseline!.id);
+      expect(
+        await client.callTool({ name: 'get_page_revision', arguments: { id: page.id, revisionId: edit!.id } })
+      ).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('ranks eligible saved views before applying the search limit', async () => {
+    const workspaceId = SEED.workspace.id;
+    const needle = `rank-fixture-${randomUUID()}`;
+    const repository = await getDatabaseContext().getDataViewRepository();
+    const template = await repository.getById(SEED.filterSort.dataView.id);
+    const { id: _id, ...view } = template!;
+    await repository.create({ ...view, name: `A ${needle}` });
+    await repository.create({ ...view, name: needle, deletedAt: new Date().toISOString() });
+    const exact = await repository.create({ ...view, name: needle });
+
+    const client = await connectMcp(await authorizeOwner());
+    try {
+      expect(
+        await readTool(client, 'search_workspace', { workspaceId, query: needle, type: 'data-view', limit: 1 })
+      ).toMatchObject({ data: { results: [{ dataView: { id: exact!.id } }] } });
+    } finally {
+      await client.close();
+    }
+  });
+
   test('uses the live workspace grant for a private page and rejects revoked membership and consent', async () => {
     const context = createDatabaseContext({
       connectionString: process.env['INTEGRATION_DATABASE_URL']!,
@@ -410,9 +543,9 @@ describe('read-only Pages MCP', () => {
         parentId: null,
       })
     );
-    await expectStatus(owner.patch(`/api/v1/pages/${page.id}`, { isPrivate: true }), 200);
     const third = await getThirdUserClient(getBaseUrl());
-    const thirdToken = await getAccessToken(SEED.thirdUser, newCookie(await signIn(SEED.thirdUser)));
+    const thirdCookie = newCookie(await signIn(SEED.thirdUser));
+    const thirdToken = await getAccessToken(SEED.thirdUser, thirdCookie);
     const client = await connectMcp(thirdToken);
     const memberships = await context.getWorkspaceMemberRepository();
     const scoped = await context.getMemberScopedContainerRepository();
@@ -440,15 +573,73 @@ describe('read-only Pages MCP', () => {
       expect(await readTool(client, 'get_page', { id: page.id })).toEqual(
         await readJson(third.get(`/api/v1/pages/${page.id}`))
       );
+      const child = await getData<{ id: string }>(
+        await owner.post('/api/v1/pages', {
+          workspaceId: workspace.id,
+          parentId: page.id,
+          name: 'Grant fixture child',
+          emoji: null,
+        })
+      );
+      expect(await client.callTool({ name: 'list_page_apps', arguments: { id: child.id } })).toMatchObject({
+        isError: true,
+        structuredContent: { status: 403 },
+      });
+      await expectStatus(owner.delete(`/api/v1/pages/${child.id}`), 204);
+      expect(await readTool(client, 'get_page', { id: page.id })).toMatchObject({ data: { hasChildren: false } });
+      expect(await readTool(client, 'list_deleted_pages', { workspaceId: workspace.id })).toEqual({ data: [] });
+      await scoped.create({ workspaceMemberId: member.id, containerId: child.id, createdAt: new Date().toISOString() });
+      expect(await readTool(client, 'list_deleted_pages', { workspaceId: workspace.id })).toMatchObject({
+        data: [{ id: child.id }],
+      });
       const recent = { recent: 'true', workspaceId: workspace.id };
+      await expectStatus(third.post(`/api/v1/pages/${page.id}/access`, {}), 200);
+      expect(await readTool(client, 'list_pages', recent)).toMatchObject({
+        data: [{ page: { id: page.id } }],
+      });
+      await expectStatus(owner.patch(`/api/v1/pages/${page.id}`, { isPrivate: true }), 200);
       expect(await readTool(client, 'list_pages', recent)).toEqual({
         data: [],
       });
+      expect(await readTool(client, 'get_page', { id: page.id })).toEqual(
+        await readJson(third.get(`/api/v1/pages/${page.id}`))
+      );
+      const pageRow = database.prepare('SELECT contents FROM container WHERE id = ?').get(page.id) as {
+        contents: string;
+      };
+      const hidden = Array.from(
+        { length: 102 },
+        (_, index) => `hidden-${index.toString().padStart(3, '0')}-${page.id}`
+      );
+      const insert = database.prepare('INSERT INTO container (id, contents) VALUES (?, ?)');
+      database.transaction(() => {
+        for (const id of hidden) {
+          insert.run(id, JSON.stringify({ ...JSON.parse(pageRow.contents), lastUpdated: '2029-01-01T00:00:00.000Z' }));
+        }
+      })();
+      const treeQuery = { workspaceId: workspace.id, limit: 1 };
+      const initialTree = (await readTool(client, 'get_page_tree', treeQuery)) as {
+        data: { branches: unknown[]; pagination: { nextCursor: string; hasMore: boolean } };
+      };
+      expect(initialTree.data.branches).toEqual([]);
+      expect(initialTree.data.pagination).toMatchObject({ hasMore: true, nextCursor: expect.stringMatching(/^v1\./) });
+      const cursor = initialTree.data.pagination.nextCursor;
+      const continued = await readTool(client, 'get_page_tree', { ...treeQuery, cursor });
+      expect(continued).toMatchObject({
+        data: { branches: [{ page: { id: page.id } }], pagination: { hasMore: false } },
+      });
+
       await memberships.deleteUsingId(member.id);
       await denied(404);
-      database
-        .prepare('DELETE FROM oauthConsent WHERE "userId" = ? AND "clientId" = ?')
-        .run(SEED.thirdUser.id, clientId);
+      const consent = database
+        .prepare('SELECT id FROM oauthConsent WHERE "userId" = ? AND "clientId" = ?')
+        .get(SEED.thirdUser.id, clientId) as { id: string };
+      const revocation = await fetch(`${getBaseUrl()}/api/auth/oauth2/delete-consent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: thirdCookie, Origin: getBaseUrl() },
+        body: JSON.stringify({ id: consent.id }),
+      });
+      expect(revocation.ok).toBe(true);
       await expectStatus(sendMcp(thirdToken), 401);
     } finally {
       await client.close();

@@ -6,6 +6,7 @@ import { useForm } from '@mantine/form';
 import { zod4Resolver } from 'mantine-form-zod-resolver';
 import { z } from 'zod';
 import { authClient } from '@/lib/auth/client';
+import { pagesOAuthClient } from '@/lib/auth/pages-oauth-browser';
 import { useNotification } from '@/lib/hooks/use-notification';
 
 const signupSchema = z
@@ -22,7 +23,7 @@ const signupSchema = z
 
 type SignupFormValues = z.infer<typeof signupSchema>;
 
-export function SignupClientPage() {
+export function SignupClientPage({ oauthQuery }: { oauthQuery?: string }) {
   const { showError, showSuccess } = useNotification();
   const [isLoading, setIsLoading] = useState(false);
 
@@ -40,7 +41,8 @@ export function SignupClientPage() {
   const handleSignup = async (values: SignupFormValues) => {
     setIsLoading(true);
     try {
-      const result = await authClient.signUp.email({
+      const client = oauthQuery ? pagesOAuthClient : authClient;
+      const result = await client.signUp.email({
         name: values.name,
         email: values.email,
         password: values.password,
@@ -54,7 +56,9 @@ export function SignupClientPage() {
       showSuccess('Account created successfully! Redirecting...');
       // A full navigation is used here so the root layout's server-side session check runs
       // fresh for the very first authenticated request (see the comment in login-client.tsx).
-      globalThis.location.assign('/pages');
+      const destination =
+        oauthQuery && 'url' in result.data && typeof result.data.url === 'string' ? result.data.url : '/pages';
+      globalThis.location.assign(destination);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to create account';
       showError(errorMessage);
@@ -111,7 +115,7 @@ export function SignupClientPage() {
 
             <Text c="dimmed" size="sm" ta="center">
               Already have an account?{' '}
-              <Anchor href="/login" size="sm">
+              <Anchor href={oauthQuery ? `/login?${oauthQuery}` : '/login'} size="sm">
                 Sign in
               </Anchor>
             </Text>

@@ -2,6 +2,7 @@ import { toNextJsHandler } from 'better-auth/next-js';
 import { getAuth } from '@/lib/auth/config';
 import { getPagesOAuthSettings, PAGES_READ_SCOPE } from '@/lib/auth/pages-oauth';
 import { getEnvironment } from '@/lib/environment';
+import { pagesOAuthError } from '@/lib/auth/pages-oauth-error';
 
 /**
  * Auth route handlers for better-auth.
@@ -18,21 +19,21 @@ import { getEnvironment } from '@/lib/environment';
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
+  const auth = await getAuth();
+  const handlers = toNextJsHandler(auth);
   if (url.pathname === '/api/auth/oauth2/authorize') {
     const settings = getPagesOAuthSettings(await getEnvironment());
     if (settings) {
       const scopes = url.searchParams.getAll('scope');
       if (scopes.length !== 1 || scopes[0] !== PAGES_READ_SCOPE) {
-        return Response.json({ error: 'invalid_scope' }, { status: 400 });
+        return pagesOAuthError(request, 'invalid_scope', handlers.GET);
       }
       const resources = url.searchParams.getAll('resource');
       if (resources.length !== 1 || resources[0] !== settings.resource) {
-        return Response.json({ error: 'invalid_target' }, { status: 400 });
+        return pagesOAuthError(request, 'invalid_target', handlers.GET);
       }
     }
   }
-  const auth = await getAuth();
-  const handlers = toNextJsHandler(auth);
   return handlers.GET(request);
 }
 

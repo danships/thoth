@@ -24,6 +24,7 @@ import type {
 } from './types.js';
 import * as entities from './entities/index.js';
 import { migrations } from './migrations/index.js';
+import { ensurePagesOAuthSchema } from './migrations/pages-oauth.js';
 
 export type CreateDatabaseContextOptions = {
   /** SuperSave connection string, e.g. `sqlite://path/to/file.db` or a MySQL connection URL. */
@@ -97,6 +98,7 @@ export function createDatabaseContext(options: CreateDatabaseContextOptions) {
   async function runMigrations(): Promise<void> {
     const database = await getDatabase();
     await database.runMigrations();
+    await ensurePagesOAuthSchema(database, options.connectionString.startsWith('sqlite://') ? 'sqlite' : 'mysql');
   }
 
   async function close(): Promise<void> {

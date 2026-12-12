@@ -9,5 +9,5 @@ const GuestLoginPage = withGuestPage(() => <LoginClientPage />);
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<OAuthSearchParameters> }) {
   const oauthQuery = await getSignedPagesOAuthQuery(await searchParams);
-  return oauthQuery ? <LoginClientPage oauth /> : <GuestLoginPage />;
+  return oauthQuery ? <LoginClientPage oauthQuery={oauthQuery.toString()} /> : <GuestLoginPage />;
 }

@@ -1,3 +1,8 @@
+import type { Database } from 'better-sqlite3';
+import type { Pool } from 'mysql2/promise';
+import type { SuperSave } from 'supersave';
+import { runMySqlAuthMigration } from './better-auth.js';
+
 // Better Auth 1.7.15 schema generated with the JWT and MCP plugins enabled.
 // MySQL uses explicit foreign keys and consistent identifier widths so CIMD URL IDs
 // fit every referencing column. IF NOT EXISTS makes interrupted installs retryable.
@@ -338,3 +343,41 @@ create index if not exists \`oauthConsent_userId_idx\` on \`oauthConsent\` (\`us
 
 create unique index if not exists \`oauthClientResource_clientId_resourceId_uidx\` on \`oauthClientResource\` (\`clientId\`, \`resourceId\`);
 `;
+/**
+ * SuperSave records migration names before their callbacks run. Apply the idempotent
+ * OAuth DDL on every migration invocation so an interrupted run can finish on retry.
+ */
+export async function ensurePagesOAuthSchema(database: SuperSave, engine: 'sqlite' | 'mysql'): Promise<void> {
+  // Conflicting records carry no reliable revocation state. The user must approve a
+  // duplicate pair again before it can have a single active consent.
+  if (engine === 'sqlite') {
+    const connection = database.getConnection<Database>();
+    connection.transaction(() => {
+      connection.exec(PAGES_OAUTH_SQLITE_SQL);
+      connection.exec(`
+        DELETE FROM "oauthConsent"
+        WHERE ("clientId", "userId") IN (
+          SELECT "clientId", "userId" FROM "oauthConsent"
+          WHERE "userId" IS NOT NULL
+          GROUP BY "clientId", "userId" HAVING COUNT(*) > 1
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "oauthConsent_clientId_userId_unique"
+          ON "oauthConsent" ("clientId", "userId");
+      `);
+    })();
+    return;
+  }
+
+  const pool = database.getConnection<Pool>();
+  await runMySqlAuthMigration(pool, PAGES_OAUTH_MYSQL_SQL);
+  await pool.query(`
+    DELETE duplicate FROM oauthConsent AS duplicate
+    INNER JOIN oauthConsent AS other
+      ON other.userId = duplicate.userId AND other.clientId = duplicate.clientId
+      AND other.id <> duplicate.id
+  `);
+  await runMySqlAuthMigration(
+    pool,
+    'create unique index if not exists \`oauthConsent_clientId_userId_unique\` on \`oauthConsent\` (\`clientId\`, \`userId\`)'
+  );
+}

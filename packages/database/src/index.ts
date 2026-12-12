@@ -127,6 +127,7 @@ export {
   getValuesRevisions,
   buildContentFields,
 } from './history/revision-service.js';
+export { hasCompleteContentChain, readPageRevisionSnapshot, savePageWithRevision } from './history/page-save.js';
 
 export {
   canonicalizeNotificationRules,

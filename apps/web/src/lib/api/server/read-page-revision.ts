@@ -1,4 +1,4 @@
-import { getPageRevisionRepository } from '@/lib/database';
+import { hasCompleteContentChain, readPageRevisionSnapshot } from '@thoth/database';
 import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
 import { assertGrantAllowsContainerForSession } from '@/lib/auth/access-grant';
 import { dataSourceRetriever } from '@/lib/database/retrievers/data-source-retriever';
@@ -11,26 +11,19 @@ export async function readPageRevision(
   { params }: { params: GetPageRevisionParameters },
   session: ContentAccessActor
 ): Promise<GetPageRevisionResponse> {
-  const page = await pageRetriever.retrievePage(params.id, session.user.id);
-  await assertGrantAllowsContainerForSession(session, page);
+  const authorizedPage = await pageRetriever.retrievePage(params.id, session.user.id);
+  await assertGrantAllowsContainerForSession(session, authorizedPage);
 
-  const repository = await getPageRevisionRepository();
-  const revision = await repository.getOneByQuery(repository.createQuery().eq('id', params.revisionId));
-
-  // Never trust `revisionId` alone — it must also belong to this exact page.
-  if (!revision || revision.containerId !== params.id) {
+  const snapshot = await readPageRevisionSnapshot(authorizedPage, params.revisionId);
+  if (!snapshot) {
     throw new NotFoundError('Revision not found', true);
   }
+  const { page, revision, revisions } = snapshot;
 
   if (revision.target === 'content') {
-    const revisions = await repository.getByQuery(
-      repository
-        .createQuery()
-        .eq('containerId', params.id)
-        .eq('target', 'content')
-        .lte('sequence', revision.sequence)
-        .sort('sequence', 'asc')
-    );
+    if (!hasCompleteContentChain(revisions, revision.id)) {
+      throw new NotFoundError('Revision not found', true);
+    }
 
     return {
       target: 'content',
@@ -40,15 +33,6 @@ export async function readPageRevision(
       isFirstRevision: revision.previousSequence === null,
     };
   }
-
-  const valuesRevisions = await repository.getByQuery(
-    repository
-      .createQuery()
-      .eq('containerId', params.id)
-      .eq('target', 'values')
-      .gt('sequence', revision.previousSequence ?? 0)
-      .sort('sequence', 'asc')
-  );
 
   // Column names are looked up live from the parent Data Source (not versioned alongside
   // values) — the parent may be a plain page rather than a Data Source, in which case there
@@ -68,11 +52,11 @@ export async function readPageRevision(
   return {
     target: 'values',
     sequence: revision.sequence,
-    values: reconstructValuesAt(page.values ?? {}, valuesRevisions, revision.sequence),
+    values: reconstructValuesAt(page.values ?? {}, revisions, revision.sequence),
     previousValues:
       revision.previousSequence === null
         ? {}
-        : reconstructValuesAt(page.values ?? {}, valuesRevisions, revision.previousSequence),
+        : reconstructValuesAt(page.values ?? {}, revisions, revision.previousSequence),
     isFirstRevision: revision.previousSequence === null,
     columns,
   };

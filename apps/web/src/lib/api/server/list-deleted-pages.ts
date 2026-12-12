@@ -1,5 +1,6 @@
 import { getContainerRepository, getDataViewRepository } from '@/lib/database';
-import { addUserIdToQuery, addWorkspaceIdToQuery } from '@/lib/database/helpers';
+import { addWorkspaceIdToQuery } from '@/lib/database/helpers';
+import { filterContainersByGrantForSession } from '@/lib/auth/access-grant';
 import { resolveDefaultWorkspaceId } from '@/lib/database/resolve-workspace';
 import { getPageDeleteGracePeriodDays } from '@/lib/database/page-grace-period';
 import { assertWorkspaceAccess } from '@/lib/api/server/workspace-access';
@@ -32,37 +33,43 @@ export async function listDeletedPages(
   // database level here — every workspace row is fetched and the deleted-root filtering is
   // done in application code below.
   const containers = await containerRepository.getByQuery(
-    addWorkspaceIdToQuery(addUserIdToQuery(containerRepository.createQuery(), session.user.id), workspaceId)
+    addWorkspaceIdToQuery(containerRepository.createQuery(), workspaceId)
   );
   const dataViews = await dataViewRepository.getByQuery(
-    addWorkspaceIdToQuery(addUserIdToQuery(dataViewRepository.createQuery(), session.user.id), workspaceId)
+    addWorkspaceIdToQuery(dataViewRepository.createQuery(), workspaceId)
   );
+  const [visibleContainers, visibleViews] = await Promise.all([
+    filterContainersByGrantForSession(
+      session,
+      containers.filter((row) => row.deletedAt && row.deletedRootId === row.id)
+    ),
+    filterContainersByGrantForSession(
+      session,
+      dataViews.filter((row) => row.deletedAt && row.deletedRootId === row.id)
+    ),
+  ]);
 
   return [
-    ...containers
-      .filter((container) => container.deletedAt && container.deletedRootId === container.id)
-      .map((container) => {
-        const deletedAt: string = container.deletedAt as string;
-        return {
-          id: container.id,
-          name: container.name,
-          type: container.type,
-          deletedAt,
-          daysRemaining: calculateDaysRemaining(deletedAt, gracePeriodDays, now),
-        };
-      }),
-    ...dataViews
-      .filter((dataView) => dataView.deletedAt && dataView.deletedRootId === dataView.id)
-      .map((dataView) => {
-        const deletedAt: string = dataView.deletedAt as string;
-        return {
-          id: dataView.id,
-          name: dataView.name,
-          type: 'data-view' as const,
-          deletedAt,
-          daysRemaining: calculateDaysRemaining(deletedAt, gracePeriodDays, now),
-        };
-      }),
+    ...visibleContainers.map((container) => {
+      const deletedAt: string = container.deletedAt as string;
+      return {
+        id: container.id,
+        name: container.name,
+        type: container.type,
+        deletedAt,
+        daysRemaining: calculateDaysRemaining(deletedAt, gracePeriodDays, now),
+      };
+    }),
+    ...visibleViews.map((dataView) => {
+      const deletedAt: string = dataView.deletedAt as string;
+      return {
+        id: dataView.id,
+        name: dataView.name,
+        type: 'data-view' as const,
+        deletedAt,
+        daysRemaining: calculateDaysRemaining(deletedAt, gracePeriodDays, now),
+      };
+    }),
   ]
     .filter((item) => item.daysRemaining > 0)
     .toSorted((a, b) => (a.deletedAt < b.deletedAt ? 1 : -1));

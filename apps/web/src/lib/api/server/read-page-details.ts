@@ -2,7 +2,7 @@ import { getContainerAccessRepository, getContainerRepository, getDataViewReposi
 import { addUserIdToQuery, addWorkspaceIdToQuery } from '@/lib/database/helpers';
 import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
 import { pageColumnRetriever } from '@/lib/database/retrievers/page-column-retriever';
-import { assertGrantAllowsContainerForSession } from '@/lib/auth/access-grant';
+import { assertGrantAllowsContainerForSession, filterContainersByGrantForSession } from '@/lib/auth/access-grant';
 import type { GetPageDetailsParameters, GetPageDetailsQuery, GetPageDetailsResponse } from '@/types/api';
 import type { ContentAccessActor } from '@/lib/auth/session';
 
@@ -22,19 +22,21 @@ export async function readPageDetails(
     const fetchedViews = await dataViewRepository.getByQuery(
       addWorkspaceIdToQuery(dataViewRepository.createQuery(), page.workspaceId).in('id', page.views)
     );
-    linkedViews = fetchedViews
-      .filter((view) => !view.deletedAt)
-      .map((view) => ({
-        id: view.id,
-        name: view.name,
-        dataSourceId: view.dataSourceId,
-        createdAt: view.createdAt,
-        lastUpdated: view.lastUpdated,
-        filters: view.filters,
-        sorts: view.sorts,
-        columns: view.columns,
-        columnLayout: view.columnLayout,
-      }));
+    const visibleViews = await filterContainersByGrantForSession(
+      session,
+      fetchedViews.filter((view) => !view.deletedAt)
+    );
+    linkedViews = visibleViews.map((view) => ({
+      id: view.id,
+      name: view.name,
+      dataSourceId: view.dataSourceId,
+      createdAt: view.createdAt,
+      lastUpdated: view.lastUpdated,
+      filters: view.filters,
+      sorts: view.sorts,
+      columns: view.columns,
+      columnLayout: view.columnLayout,
+    }));
   }
 
   // Look up the per-user starred status for this page, same lookup pattern as
@@ -51,7 +53,7 @@ export async function readPageDetails(
   const containerRepository = await getContainerRepository();
   const childPage = await containerRepository.getOneByQuery(
     addWorkspaceIdToQuery(
-      containerRepository.createQuery().eq('parentId', page.id).eq('type', 'page'),
+      containerRepository.createQuery().eq('parentId', page.id).eq('type', 'page').eq('deletedAt', null),
       page.workspaceId
     )
   );

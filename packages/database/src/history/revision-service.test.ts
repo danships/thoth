@@ -5,6 +5,8 @@ import nodePath from 'node:path';
 import { createDatabaseContext, setDatabaseContext, resetDatabaseContext } from '../context.js';
 import { getContainerRepository } from '../repositories.js';
 import type { PageContainer } from '../types.js';
+import type { Database } from 'better-sqlite3';
+import { readPageRevisionSnapshot, savePageWithRevision } from './page-save.js';
 import {
   recordContentRevision,
   recordValuesRevision,
@@ -64,6 +66,73 @@ describe('revision-service', () => {
       patch: revision.patch,
     }));
   }
+
+  test.each(['content', 'values'] as const)('rolls back %s history when the page update rejects', async (target) => {
+    const page = await createTestPage('initial');
+    const database = (await databaseContext.getDatabase()).getConnection<Database>();
+    const trigger = `reject_${target}_save`;
+    database.exec(`
+      CREATE TEMP TRIGGER ${trigger} BEFORE UPDATE ON container
+      BEGIN SELECT RAISE(ABORT, 'synthetic page update failure'); END
+    `);
+    const change =
+      target === 'content' ? { target, content: 'updated' } : { target, values: { title: stringValue('updated') } };
+    try {
+      await expect(savePageWithRevision({ page, author: 'user-1', ...change })).rejects.toThrow(
+        'synthetic page update failure'
+      );
+    } finally {
+      database.exec(`DROP TRIGGER ${trigger}`);
+    }
+
+    expect(await getContentRevisions(page.id, page.userId)).toEqual([]);
+    expect(await getValuesRevisions(page.id, page.userId)).toEqual([]);
+    expect(await containerRepository.getById(page.id)).toEqual(page);
+
+    const saved = await savePageWithRevision({ page, author: 'user-1', ...change });
+    const revisions =
+      target === 'content'
+        ? await getContentRevisions(page.id, page.userId)
+        : await getValuesRevisions(page.id, page.userId);
+    const revision = revisions.at(-1)!;
+    expect(await readPageRevisionSnapshot(page, revision.id)).toMatchObject({
+      page: saved!.page,
+      revision,
+    });
+
+    const repository = await databaseContext.getPageRevisionRepository();
+    await repository.deleteUsingId(revision.id);
+    expect(await readPageRevisionSnapshot(page, revision.id)).toBeNull();
+  });
+
+  test('restores values and records removals in the same commit', async () => {
+    const page = await createTestPage('initial');
+    const first = await savePageWithRevision({
+      page,
+      author: 'user-1',
+      target: 'values',
+      values: { title: stringValue('first') },
+    });
+    const [revision] = await getValuesRevisions(page.id, page.userId);
+    const second = await savePageWithRevision({
+      page: first!.page,
+      author: 'user-1',
+      target: 'values',
+      values: { title: stringValue('second'), other: stringValue('other') },
+    });
+    const restored = await savePageWithRevision({
+      page: second!.page,
+      author: 'user-1',
+      target: 'values',
+      restore: { id: revision!.id },
+    });
+    expect(restored).toMatchObject({
+      page: { values: { title: stringValue('first') } },
+      valueChanges: { other: { previous: stringValue('other'), new: null } },
+      sequence: 3,
+    });
+    expect(restored?.page.values).not.toHaveProperty('other');
+  });
 
   test('writes a lazy baseline on first save, then coalesces same-author edits and appends different authors', async () => {
     const page = await createTestPage('initial content');

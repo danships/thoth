@@ -128,11 +128,12 @@ async function queryDataViewSearchResults(
   const dataViewRepository = await getDataViewRepository();
   const queriedDataViews = await dataViewRepository.getByQuery(
     addWorkspaceIdToQuery(dataViewRepository.createQuery().like('name', `*${query.query}*`), query.workspaceId)
-      .sort('name')
-      .limit(query.limit)
   );
-  const dataViews = queriedDataViews.filter(
-    (view) => view.deletedAt === null && view.name.toLocaleLowerCase().includes(query.query.toLocaleLowerCase())
+  const dataViews = await filterContainersByGrant(
+    grant,
+    queriedDataViews.filter(
+      (view) => view.deletedAt === null && view.name.toLocaleLowerCase().includes(query.query.toLocaleLowerCase())
+    )
   );
   const sourceIds = [...new Set(dataViews.map((view) => view.dataSourceId))];
   const containerRepository = await getContainerRepository();

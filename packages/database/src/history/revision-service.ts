@@ -108,17 +108,17 @@ export async function createContentBaseline({
  * baseline snapshot. Consolidation/retention are handled asynchronously by scheduled
  * maintenance (`./maintenance.ts`), never here.
  */
-export async function recordContentRevision({ page, newContent, author }: RecordContentRevisionInput): Promise<void> {
-  const repo = await getPageRevisionRepository();
+export function planContentRevision(
+  { page, newContent, author }: RecordContentRevisionInput,
+  revisions: PageRevision[]
+): RevisionWrite[] {
   const now = new Date();
   const nowIso = now.toISOString();
-
-  const revisions = await loadRevisions(page.id, 'content');
 
   if (revisions.length === 0) {
     const priorContent = page.content ?? '';
 
-    await repo.create({
+    const baseline: Omit<PageRevision, 'id'> = {
       containerId: page.id,
       sequence: 1,
       previousSequence: null,
@@ -135,28 +135,32 @@ export async function recordContentRevision({ page, newContent, author }: Record
       workspaceId: page.workspaceId,
       createdAt: nowIso,
       lastUpdated: nowIso,
-    });
+    };
 
     const summary = summarise(priorContent, newContent);
-    await repo.create({
-      containerId: page.id,
-      sequence: 2,
-      previousSequence: 1,
-      kind: 'patch',
-      target: 'content',
-      content: '',
-      patch: makePatch(priorContent, newContent),
-      valuesBefore: '',
-      author,
-      ...summary,
-      coalesceWindowEnd: nextCoalesceWindowEnd(now),
-      consolidated: false,
-      userId: page.userId,
-      workspaceId: page.workspaceId,
-      createdAt: nowIso,
-      lastUpdated: nowIso,
-    });
-    return;
+    return [
+      { row: baseline },
+      {
+        row: {
+          containerId: page.id,
+          sequence: 2,
+          previousSequence: 1,
+          kind: 'patch',
+          target: 'content',
+          content: '',
+          patch: makePatch(priorContent, newContent),
+          valuesBefore: '',
+          author,
+          ...summary,
+          coalesceWindowEnd: nextCoalesceWindowEnd(now),
+          consolidated: false,
+          userId: page.userId,
+          workspaceId: page.workspaceId,
+          createdAt: nowIso,
+          lastUpdated: nowIso,
+        },
+      },
+    ];
   }
 
   const head = revisions.at(-1)!;
@@ -175,14 +179,18 @@ export async function recordContentRevision({ page, newContent, author }: Record
     const fields = buildContentFields(baseContent, newContent, forceSnapshot);
     const summary = summarise(baseContent, newContent);
 
-    await repo.update({
-      ...head,
-      ...fields,
-      ...summary,
-      coalesceWindowEnd: nextCoalesceWindowEnd(now),
-      lastUpdated: nowIso,
-    });
-    return;
+    return [
+      {
+        id: head.id,
+        row: {
+          ...head,
+          ...fields,
+          ...summary,
+          coalesceWindowEnd: nextCoalesceWindowEnd(now),
+          lastUpdated: nowIso,
+        },
+      },
+    ];
   }
 
   const baseContent = reconstructAt(
@@ -194,24 +202,28 @@ export async function recordContentRevision({ page, newContent, author }: Record
   const fields = buildContentFields(baseContent, newContent, forceSnapshot);
   const summary = summarise(baseContent, newContent);
 
-  await repo.create({
-    containerId: page.id,
-    sequence: newSequence,
-    previousSequence: head.sequence,
-    kind: fields.kind,
-    target: 'content',
-    content: fields.content,
-    patch: fields.patch,
-    valuesBefore: '',
-    author,
-    ...summary,
-    coalesceWindowEnd: nextCoalesceWindowEnd(now),
-    consolidated: false,
-    userId: page.userId,
-    workspaceId: page.workspaceId,
-    createdAt: nowIso,
-    lastUpdated: nowIso,
-  });
+  return [
+    {
+      row: {
+        containerId: page.id,
+        sequence: newSequence,
+        previousSequence: head.sequence,
+        kind: fields.kind,
+        target: 'content',
+        content: fields.content,
+        patch: fields.patch,
+        valuesBefore: '',
+        author,
+        ...summary,
+        coalesceWindowEnd: nextCoalesceWindowEnd(now),
+        consolidated: false,
+        userId: page.userId,
+        workspaceId: page.workspaceId,
+        createdAt: nowIso,
+        lastUpdated: nowIso,
+      },
+    },
+  ];
 }
 
 type RecordValuesRevisionInput = {
@@ -226,11 +238,12 @@ type RecordValuesRevisionInput = {
  * own gap-free sequence stream, independent of the content stream. Retention is enforced only by
  * scheduled maintenance (`./maintenance.ts`), never on this hot path.
  */
-export async function recordValuesRevision({ page, changed, author }: RecordValuesRevisionInput): Promise<void> {
-  const repo = await getPageRevisionRepository();
+export function planValuesRevision(
+  { page, changed, author }: RecordValuesRevisionInput,
+  revisions: PageRevision[]
+): RevisionWrite[] {
   const now = new Date().toISOString();
 
-  const revisions = await loadRevisions(page.id, 'values');
   const head = revisions.at(-1);
 
   const valuesBefore: Record<string, PageValue | null> = {};
@@ -238,25 +251,50 @@ export async function recordValuesRevision({ page, changed, author }: RecordValu
     valuesBefore[columnId] = page.values?.[columnId] ?? null;
   }
 
-  await repo.create({
-    containerId: page.id,
-    sequence: head ? head.sequence + 1 : 1,
-    previousSequence: head ? head.sequence : null,
-    kind: 'patch',
-    target: 'values',
-    content: '',
-    patch: '',
-    valuesBefore: JSON.stringify(valuesBefore),
-    author,
-    charsAdded: 0,
-    charsRemoved: 0,
-    coalesceWindowEnd: now,
-    consolidated: false,
-    userId: page.userId,
-    workspaceId: page.workspaceId,
-    createdAt: now,
-    lastUpdated: now,
-  });
+  return [
+    {
+      row: {
+        containerId: page.id,
+        sequence: head ? head.sequence + 1 : 1,
+        previousSequence: head ? head.sequence : null,
+        kind: 'patch',
+        target: 'values',
+        content: '',
+        patch: '',
+        valuesBefore: JSON.stringify(valuesBefore),
+        author,
+        charsAdded: 0,
+        charsRemoved: 0,
+        coalesceWindowEnd: now,
+        consolidated: false,
+        userId: page.userId,
+        workspaceId: page.workspaceId,
+        createdAt: now,
+        lastUpdated: now,
+      },
+    },
+  ];
+}
+
+export type RevisionWrite = { id?: string; row: Omit<PageRevision, 'id'> };
+
+async function applyRevisionWrites(writes: RevisionWrite[]) {
+  const repository = await getPageRevisionRepository();
+  for (const { id, row } of writes) {
+    if (id) {
+      await repository.update({ ...row, id });
+    } else {
+      await repository.create(row);
+    }
+  }
+}
+
+export async function recordContentRevision(input: RecordContentRevisionInput): Promise<void> {
+  await applyRevisionWrites(planContentRevision(input, await loadRevisions(input.page.id, 'content')));
+}
+
+export async function recordValuesRevision(input: RecordValuesRevisionInput): Promise<void> {
+  await applyRevisionWrites(planValuesRevision(input, await loadRevisions(input.page.id, 'values')));
 }
 
 /** Loads every `target: 'content'` revision for a page, scoped to its owner, oldest first. */
@@ -280,4 +318,3 @@ export async function getValuesRevisions(containerId: string, userId: string): P
     )
   );
 }
-

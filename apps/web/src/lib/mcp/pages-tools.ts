@@ -1,4 +1,5 @@
 import { McpServer, type CallToolResult, type StandardSchemaWithJSON } from '@modelcontextprotocol/server';
+import { z } from 'zod';
 import { listDeletedPages } from '@/lib/api/server/list-deleted-pages';
 import { listPageApps } from '@/lib/api/server/list-page-apps';
 import { listPageHistory } from '@/lib/api/server/list-page-history';
@@ -27,6 +28,10 @@ import {
   pageAppsParametersSchema,
   type GetPagesPagination,
 } from '@/types/api';
+
+const explicitBoolean = z
+  .union([z.boolean(), z.enum(['true', 'false'])])
+  .transform((value) => value === true || value === 'true');
 
 function resultWithJson(body: Record<string, unknown>) {
   const text = JSON.stringify(body);
@@ -71,12 +76,15 @@ export function createPagesMcpServer(actor: ContentAccessActor) {
     server,
     'list_pages',
     'List child pages, data-source records, favorites, recent pages, or rows of a saved view. Saved views support inline JSON filters and sorts and an opaque pagination cursor.',
-    getPagesQuerySchema,
+    getPagesQuerySchema.safeExtend({
+      includeValues: explicitBoolean.default(false),
+    }),
     async (query) => {
       let meta: { pagination: GetPagesPagination } | undefined;
       const data = await listPages(
         {
           query,
+          paginateUnconfiguredViews: true,
           setResponseMeta: (value) => {
             meta = value;
           },
@@ -96,7 +104,7 @@ export function createPagesMcpServer(actor: ContentAccessActor) {
   registerReadTool(
     server,
     'list_deleted_pages',
-    'List the current user’s soft-deleted items still within the workspace trash grace period.',
+    'List accessible workspace trash items still within the grace period.',
     getDeletedPagesQuerySchema,
     async (query) => jsonResult(await listDeletedPages({ query }, actor))
   );
@@ -104,7 +112,13 @@ export function createPagesMcpServer(actor: ContentAccessActor) {
     server,
     'get_page',
     'Get a page by ID, with options for Markdown content, values, and editable columns.',
-    getPageDetailsParametersSchema.extend(getPageDetailsQuerySchema.shape),
+    getPageDetailsParametersSchema.extend(
+      getPageDetailsQuerySchema.extend({
+        includeContent: explicitBoolean.default(false),
+        includeValues: explicitBoolean.default(false),
+        includeColumns: explicitBoolean.default(false),
+      }).shape
+    ),
     async ({ id, ...query }) => jsonResult(await readPageDetails({ params: { id }, query }, actor))
   );
   registerReadTool(

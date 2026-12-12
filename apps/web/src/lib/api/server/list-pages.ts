@@ -74,7 +74,12 @@ export async function listPages(
   {
     query,
     setResponseMeta,
-  }: { query: GetPagesQuery; setResponseMeta: (meta: { pagination: GetPagesPagination }) => void },
+    paginateUnconfiguredViews = false,
+  }: {
+    query: GetPagesQuery;
+    setResponseMeta: (meta: { pagination: GetPagesPagination }) => void;
+    paginateUnconfiguredViews?: boolean;
+  },
   session: ContentAccessActor
 ): Promise<GetPagesResponse> {
   const containerRepository = await getContainerRepository();
@@ -100,7 +105,7 @@ export async function listPages(
     // legacy in-memory path (same code as the `dataSourceId` branch below) rather than the
     // raw-SQL path, so pre-existing views with no configured filter/sort see byte-for-byte
     // identical behavior to before this feature existed.
-    if (effectiveFilters.length === 0 && effectiveSorts.length === 0) {
+    if (!paginateUnconfiguredViews && effectiveFilters.length === 0 && effectiveSorts.length === 0) {
       const pages = await containerRepository.getByQuery(
         containerRepository.createQuery().eq('parentId', dataView.dataSourceId).eq('type', 'page')
       );

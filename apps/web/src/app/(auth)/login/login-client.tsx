@@ -30,8 +30,8 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
-export function LoginClientPage({ oauth = false }: { oauth?: boolean }) {
-  const client = oauth ? pagesOAuthClient : authClient;
+export function LoginClientPage({ oauthQuery }: { oauthQuery?: string }) {
+  const client = oauthQuery ? pagesOAuthClient : authClient;
   const { showError } = useNotification();
   const [authMode, setAuthMode] = useState<GetAuthConfigResponse['authMode'] | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -78,7 +78,7 @@ export function LoginClientPage({ oauth = false }: { oauth?: boolean }) {
       // reuses the client-side Router Cache for shared layout segments across soft navigations,
       // so a `router.push` right after sign-in can render the authenticated shell using the
       // stale (unauthenticated) layout instance that was cached while on this `/login` page.
-      globalThis.location.assign(oauth && result.data.url ? result.data.url : '/pages');
+      globalThis.location.assign(oauthQuery && result.data.url ? result.data.url : '/pages');
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to sign in';
       showError(errorMessage);
@@ -146,7 +146,7 @@ export function LoginClientPage({ oauth = false }: { oauth?: boolean }) {
 
                 <Text c="dimmed" size="sm" ta="center">
                   Don&apos;t have an account?{' '}
-                  <Anchor href="/signup" size="sm">
+                  <Anchor href={oauthQuery ? `/signup?${oauthQuery}` : '/signup'} size="sm">
                     Sign up
                   </Anchor>
                 </Text>

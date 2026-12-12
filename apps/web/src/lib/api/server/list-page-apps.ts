@@ -1,6 +1,7 @@
 import { getAppRepository, getAppScopedContainerRepository } from '@/lib/database';
 import { resolveContainerDescendants } from '@/lib/database/app-service';
 import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
+import { assertContentAccess } from '@/lib/api/server/workspace-access';
 import type { App } from '@thoth/database/types';
 import type { GetPageAppsResponse, PageAppSummary, PageAppsParameters } from '@/types/api';
 import type { ContentAccessActor } from '@/lib/auth/session';
@@ -61,6 +62,7 @@ export async function listPageApps(
   session: ContentAccessActor
 ): Promise<GetPageAppsResponse> {
   const page = await pageRetriever.retrievePage(params.id, session.user.id);
+  await assertContentAccess(session, page);
 
   const appRepository = await getAppRepository();
   const rawApps = await appRepository.getByQuery(appRepository.createQuery().eq('workspaceId', page.workspaceId));

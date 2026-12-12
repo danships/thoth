@@ -1,5 +1,5 @@
 import { apiRoute } from '@/lib/api/route-wrapper';
-import { getContainerRepository, getUploadedFileRepository } from '@/lib/database';
+import { getUploadedFileRepository } from '@/lib/database';
 import { dataSourceRetriever } from '@/lib/database/retrievers/data-source-retriever';
 import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
 import { assertGrantAllowsContainerForSession } from '@/lib/auth/access-grant';
@@ -9,7 +9,8 @@ import { scheduleNotificationDispatch } from '@/lib/notifications/notify-service
 import { schedulePageSearchSync } from '@/lib/search/notify-service';
 import { BadRequestError } from '@/lib/errors/bad-request-error';
 import { ForbiddenError } from '@/lib/errors/forbidden-error';
-import { recordValuesRevision } from '@thoth/database';
+import { NotFoundError } from '@/lib/errors/not-found-error';
+import { savePageWithRevision } from '@thoth/database';
 import { extractFileIdsFromContent, extractFileIdsFromValues, syncFileUsageForPage } from '@/lib/files/usage';
 import { assertFileAccess } from '@/lib/files/access';
 import { getLogger } from '@/lib/logger';
@@ -21,12 +22,10 @@ import {
   updatePageValuesParametersSchema,
 } from '@/types/api';
 import type { PageValue } from '@/types/schemas/entities/container';
-import type { ValueChangeInput } from '@/lib/webhooks/notify-service';
 
 export const PATCH = apiRoute<void, undefined, UpdatePageValuesParameters, UpdatePageValuesBody>(
   { expectedBodySchema: updatePageValuesBodySchema, expectedParamsSchema: updatePageValuesParametersSchema },
   async ({ body, params }, session) => {
-    const containerRepository = await getContainerRepository();
     const page = await pageRetriever.retrievePage(params.id, session.user.id);
     await assertGrantAllowsContainerForSession(session, page, { mutating: true });
 
@@ -90,36 +89,14 @@ export const PATCH = apiRoute<void, undefined, UpdatePageValuesParameters, Updat
       }
     }
 
-    const mergedValues = { ...page.values, ...normalizedValues };
-
-    // Capture the raw before/after `PageValue`s (keyed by column id) for changed columns only —
-    // The `webhook.dispatch` job's dispatch/build-payload handler (in `@thoth/jobs`) resolves
-    // column-id -> name and single-select id -> label
-    // centrally, so this stays a dumb diff.
-    const valueChanges: ValueChangeInput = {};
-    for (const [columnId, newValue] of Object.entries(normalizedValues)) {
-      const previousValue: PageValue | null = page.values?.[columnId] ?? null;
-      if (JSON.stringify(previousValue) !== JSON.stringify(newValue)) {
-        valueChanges[columnId] = { previous: previousValue, new: newValue };
-      }
-    }
-
-    // Only record columns that actually changed (derived from the diff above) — an unchanged
-    // save shouldn't add a no-op entry to the timeline or consume the `MAX_REVISIONS` budget,
-    // and recording all of `body` would over-report every submitted column as "changed" in the
-    // history summary even when its value was untouched.
-    const changedValues: Record<string, PageValue | null> = Object.fromEntries(
-      Object.entries(valueChanges).map(([columnId, change]) => [columnId, change.new])
-    );
-    if (Object.keys(changedValues).length > 0) {
-      await recordValuesRevision({ page, changed: changedValues, author: session.user.id });
-    }
-
-    const updatedPage = await containerRepository.update({
-      ...page,
-      values: mergedValues,
-      lastUpdated: new Date().toISOString(),
+    const saved = await savePageWithRevision({
+      page,
+      target: 'values',
+      values: normalizedValues,
+      author: session.user.id,
     });
+    if (!saved) throw new NotFoundError('Page not found');
+    const { page: updatedPage, valueChanges } = saved;
 
     // Reconcile file usage after the values are durably persisted. A file-column value stores
     // its file id in `page.values`, never in markdown (THOTH-054) — so the union with
@@ -129,8 +106,8 @@ export const PATCH = apiRoute<void, undefined, UpdatePageValuesParameters, Updat
     // skip the change notification — log and continue.
     try {
       const union = new Set([
-        ...extractFileIdsFromContent(page.content ?? ''),
-        ...extractFileIdsFromValues(mergedValues, columns),
+        ...extractFileIdsFromContent(updatedPage.content ?? ''),
+        ...extractFileIdsFromValues(updatedPage.values ?? {}, columns),
       ]);
       await syncFileUsageForPage(params.id, session, [...union]);
     } catch (error) {

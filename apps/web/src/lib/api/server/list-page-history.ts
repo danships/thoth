@@ -1,4 +1,4 @@
-import { getPageRevisionRepository } from '@/lib/database';
+import { readDescendingPage } from './read-descending-page';
 import { pageRetriever } from '@/lib/database/retrievers/page-retriever';
 import { assertGrantAllowsContainerForSession } from '@/lib/auth/access-grant';
 import {
@@ -33,19 +33,6 @@ function decodeCursor(cursor: string): [string, string] | null {
   }
 }
 
-function compareNewestFirst(a: PageRevision, b: PageRevision): number {
-  const byCreatedAt = b.createdAt.localeCompare(a.createdAt);
-  if (byCreatedAt !== 0) {
-    return byCreatedAt;
-  }
-  return b.id.localeCompare(a.id);
-}
-
-// Over-fetch buffer used on top of `limit + 1`, to absorb rows sharing the exact same
-// `createdAt` as the cursor position (disambiguated via the `id` tie-break below) without
-// under-fetching real results — mirrors the pattern used by the pages-tree cursor pagination.
-const SAFETY_MARGIN = 5;
-
 function toSummary(revision: PageRevision): PageHistoryRevisionSummary {
   const summary: PageHistoryRevisionSummary = {
     id: revision.id,
@@ -77,36 +64,15 @@ export async function listPageHistory(
   const page = await pageRetriever.retrievePage(params.id, session.user.id);
   await assertGrantAllowsContainerForSession(session, page);
 
-  const repository = await getPageRevisionRepository();
   const cursor = query.cursor ? decodeCursor(query.cursor) : null;
 
-  // Ordering, the cursor filter, and the page-size bound are all pushed into the repository
-  // query — this fetches at most `limit + 1 + SAFETY_MARGIN` rows instead of the container's
-  // entire revision stream.
-  let databaseQuery = repository
-    .createQuery()
-    .eq('containerId', params.id)
-    .sort('createdAt', 'desc')
-    .sort('id', 'desc')
-    .limit(query.limit + 1 + SAFETY_MARGIN);
-  if (query.target !== 'all') {
-    databaseQuery = databaseQuery.eq('target', query.target);
-  }
-  if (cursor) {
-    databaseQuery = databaseQuery.lte('createdAt', cursor[0]);
-  }
-
-  const fetchedRevisions = await repository.getByQuery(databaseQuery);
-  // Re-sort just this bounded batch in-memory: the query engine's tie-break ordering for rows
-  // sharing the exact same `createdAt` isn't guaranteed to match `id desc`, and the cursor
-  // lookup below depends on it.
-  const revisions = fetchedRevisions.toSorted(compareNewestFirst);
-
-  const startIndex = cursor
-    ? revisions.findIndex((revision) => revision.createdAt === cursor[0] && revision.id === cursor[1]) + 1
-    : 0;
-
-  const pageSlice = revisions.slice(startIndex, startIndex + query.limit + 1);
+  const pageSlice = await readDescendingPage({
+    table: 'page_revision',
+    containerId: params.id,
+    target: query.target,
+    limit: query.limit + 1,
+    ...(cursor ? { cursor } : {}),
+  });
   const hasMore = pageSlice.length > query.limit;
   const pageRevisions = pageSlice.slice(0, query.limit);
 

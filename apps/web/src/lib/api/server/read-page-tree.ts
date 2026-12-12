@@ -2,118 +2,56 @@ import { getContainerRepository, getDataViewRepository } from '@/lib/database';
 import { addWorkspaceIdToQuery } from '@/lib/database/helpers';
 import { sortByManualOrder } from '@/lib/database/sort-order-service';
 import { resolveDefaultWorkspaceId } from '@/lib/database/resolve-workspace';
-import { assertWorkspaceAccess } from '@/lib/api/server/workspace-access';
-import { filterContainersByGrantForSession } from '@/lib/auth/access-grant';
-import { BadRequestError } from '@/lib/errors/bad-request-error';
+import { assertContentAccess, assertWorkspaceAccess } from '@/lib/api/server/workspace-access';
+import {
+  filterContainersByGrant,
+  filterContainersByGrantForSession,
+  memberToAccessGrant,
+  type AccessGrant,
+} from '@/lib/auth/access-grant';
 import { NotFoundError } from '@/lib/errors/not-found-error';
 import type { Container } from '@thoth/database/types';
 import type { GetPagesTreeQueryVariables, GetPagesTreeResponse, PagesTreeCursor, Page, DataView } from '@/types/api';
-import { pagesTreeCursorSchema, PAGES_TREE_DEFAULT_LIMIT, CHILD_PREVIEW_LIMIT } from '@/types/api';
+import { PAGES_TREE_DEFAULT_LIMIT, CHILD_PREVIEW_LIMIT } from '@/types/api';
 import type { ContentAccessActor } from '@/lib/auth/session';
+import { encodePageTreeCursor, decodePageTreeCursor } from './page-tree-cursor';
+import { readDescendingPage } from './read-descending-page';
 
-// Over-fetch buffer used on top of `limit + 1` when querying `Container` rows, to absorb rows
-// that share the exact same `lastUpdated` as the cursor position (dropped via the `id`
-// tie-break below) without under-fetching real results.
-const SAFETY_MARGIN = 5;
-
-// Safety valve against runaway loops: root and nested pages are interleaved in the workspace's
-// global `lastUpdated` order, so this bounds how many over-fetch batches we're willing to walk
-// through to collect a page of root results.
 const MAX_BATCHES = 50;
 
-function encodeCursor(cursor: PagesTreeCursor): string {
-  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+function boundary(row: Container): PagesTreeCursor {
+  return { lastUpdated: row.lastUpdated, containerId: row.id };
 }
 
-function decodeCursor(raw: string): PagesTreeCursor {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
-  } catch {
-    throw new BadRequestError('Invalid cursor');
-  }
-
-  const result = pagesTreeCursorSchema.safeParse(parsed);
-  if (!result.success) {
-    throw new BadRequestError('Invalid cursor');
-  }
-
-  return result.data;
-}
-
-/**
- * Collects the next page of root-level `Container` (page) rows, sorted by `lastUpdated` desc
- * (with `id` desc as a tie-break for deterministic ordering/pagination). Workspace-scoped
- * `Container.lastUpdated` drives the regular root list (THOTH-042, DECISION 1) instead of the
- * per-user `ContainerAccess.lastAccessedAt`, so a brand-new workspace member sees the full,
- * populated root tree immediately.
- *
- * SuperSave does not support filtering `parentId` by `null` at the query level (the same
- * documented limitation elsewhere in this file), and root vs. nested pages can be arbitrarily
- * interleaved in the global `lastUpdated` order. So rather than a single over-fetch, this walks
- * batches of `limit + 1 + SAFETY_MARGIN` rows (dropping rows at or before the resuming cursor
- * position in application code) until enough root rows have been collected or the table is
- * exhausted.
- */
 async function fetchRootContainerPage(
   workspaceId: string,
+  grant: AccessGrant,
   limit: number,
-  initialCursor: PagesTreeCursor | undefined
-): Promise<{ rows: Container[]; hasMore: boolean }> {
-  const containerRepository = await getContainerRepository();
-
-  const collected: Container[] = [];
+  initialCursor?: PagesTreeCursor
+): Promise<{ rows: Container[]; cursor?: PagesTreeCursor; confidential?: boolean }> {
+  const rows: Container[] = [];
   let cursor = initialCursor;
-  let batches = 0;
+  const batchSize = limit + 1;
 
-  while (collected.length < limit + 1 && batches < MAX_BATCHES) {
-    batches += 1;
-
-    const batchQuery = addWorkspaceIdToQuery(containerRepository.createQuery(), workspaceId)
-      .eq('type', 'page')
-      .sort('lastUpdated', 'desc')
-      .sort('id', 'desc')
-      .limit(limit + 1 + SAFETY_MARGIN);
-
-    if (cursor) {
-      batchQuery.lte('lastUpdated', cursor.lastUpdated);
+  for (let batchNumber = 0; batchNumber < MAX_BATCHES; batchNumber += 1) {
+    const batch = await readDescendingPage({
+      table: 'container',
+      workspaceId,
+      limit: batchSize + 1,
+      ...(cursor ? { cursor: [cursor.lastUpdated, cursor.containerId] } : {}),
+    });
+    const scanned = batch.slice(0, batchSize);
+    rows.push(...(await filterContainersByGrant(grant, scanned)));
+    if (rows.length > limit) {
+      return { rows: rows.slice(0, limit), cursor: boundary(rows[limit - 1]!) };
     }
-
-    const batch = await containerRepository.getByQuery(batchQuery);
-
-    if (batch.length === 0) {
-      break;
+    if (batch.length <= batchSize) {
+      return { rows };
     }
-
-    // Drop rows already returned in a previous batch: any row with a later lastUpdated than
-    // the cursor was already excluded by the `lte` filter; rows sharing the exact same
-    // lastUpdated as the cursor are disambiguated via the id tie-break.
-    const cursorSnapshot = cursor;
-    const freshRows = cursorSnapshot
-      ? batch.filter((row) => {
-          if (row.lastUpdated !== cursorSnapshot.lastUpdated) {
-            return true;
-          }
-          return row.id < cursorSnapshot.containerId;
-        })
-      : batch;
-
-    collected.push(...freshRows.filter((row) => !row.parentId && !row.deletedAt));
-
-    const lastRowInBatch = batch.at(-1);
-    if (!lastRowInBatch) {
-      break;
-    }
-    cursor = { lastUpdated: lastRowInBatch.lastUpdated, containerId: lastRowInBatch.id };
-
-    // Fewer rows than requested means we've reached the end of the table.
-    if (batch.length < limit + 1 + SAFETY_MARGIN) {
-      break;
-    }
+    cursor = boundary(scanned.at(-1)!);
   }
 
-  const hasMore = collected.length > limit;
-  return { rows: collected.slice(0, limit), hasMore };
+  return { rows, cursor: cursor!, confidential: true };
 }
 
 export async function readPageTree(
@@ -124,6 +62,7 @@ export async function readPageTree(
   const limit = query?.limit ?? PAGES_TREE_DEFAULT_LIMIT;
 
   let containers: Container[];
+  let workspaceId: string;
   let pagination: GetPagesTreeResponse['pagination'];
 
   if (query?.parentId) {
@@ -135,7 +74,8 @@ export async function readPageTree(
     if (!parent || parent.type !== 'page' || parent.deletedAt) {
       throw new NotFoundError('Parent page not found');
     }
-    await assertWorkspaceAccess(session.user.id, parent.workspaceId);
+    await assertContentAccess(session, parent);
+    workspaceId = parent.workspaceId;
 
     // this listing remains fully unpaginated, per the explicit out-of-scope decision for
     // child listings in this ticket. Content is scoped by workspace membership + grant, not
@@ -148,41 +88,32 @@ export async function readPageTree(
         .eq('parentId', query.parentId)
         .sort('sortOrder', 'asc')
     );
-    containers = sortByManualOrder(containers.filter((container) => !container.deletedAt));
+    containers = sortByManualOrder(
+      await filterContainersByGrantForSession(
+        session,
+        containers.filter((container) => !container.deletedAt)
+      )
+    );
     pagination = { nextCursor: null, hasMore: false };
   } else {
     // Root list: no existing entity to derive the workspace from, so `workspaceId` is
     // required here (falling back to the caller's default workspace for backwards
     // compatibility with pre-multi-workspace clients).
-    let workspaceId = query?.workspaceId;
-    if (!workspaceId) {
-      workspaceId = await resolveDefaultWorkspaceId(session.user.id);
-    }
-    await assertWorkspaceAccess(session.user.id, workspaceId);
-
-    // Root list: cursor-paginated, driven off workspace-scoped `Container.lastUpdated`
-    // (THOTH-042, DECISION 1) rather than the per-user `ContainerAccess.lastAccessedAt` — so a
-    // brand-new workspace member sees the full, populated root tree immediately, not just
-    // pages they've personally opened. The `ContainerAccess` ordering machinery is retained,
-    // unused here, for THOTH-035's future "Recently accessed" menu.
-    const cursor = query?.cursor ? decodeCursor(query.cursor) : undefined;
-    const { rows, hasMore } = await fetchRootContainerPage(workspaceId, limit, cursor);
-
-    containers = rows;
-
-    const lastRow = containers.at(-1);
+    workspaceId = query?.workspaceId ?? (await resolveDefaultWorkspaceId(session.user.id));
+    const member = await assertWorkspaceAccess(session.user.id, workspaceId);
+    const grant = session.appContext?.accessGrant ?? (await memberToAccessGrant(member));
+    if (grant.workspaceId !== workspaceId) throw new NotFoundError('Workspace not found');
+    const cursorContext = JSON.stringify([session.user.id, workspaceId, session.appContext?.appId]);
+    const cursor = query?.cursor ? await decodePageTreeCursor(query.cursor, cursorContext) : undefined;
+    const result = await fetchRootContainerPage(workspaceId, grant, limit, cursor);
+    containers = result.rows;
     pagination = {
-      nextCursor:
-        hasMore && lastRow ? encodeCursor({ lastUpdated: lastRow.lastUpdated, containerId: lastRow.id }) : null,
-      hasMore,
+      nextCursor: result.cursor
+        ? await encodePageTreeCursor(result.cursor, cursorContext, result.confidential ?? false)
+        : null,
+      hasMore: Boolean(result.cursor),
     };
   }
-
-  // Filter out-of-scope containers — a no-op for `workspace`/`read_write` callers (every
-  // pre-THOTH-042 owner and App), and enforces real scope for scoped members/Apps alike.
-  // Applied after both branches above so a scoped caller can never enumerate out-of-scope
-  // page titles via the tree endpoint (root list or child expansion).
-  containers = await filterContainersByGrantForSession(session, containers);
 
   // Separate containers that have views from those that don't
   const containersWithViews = containers.filter(
@@ -201,7 +132,11 @@ export async function readPageTree(
       ? await filterContainersByGrantForSession(
           session,
           await containerRepository.getByQuery(
-            containerRepository.createQuery().in('parentId', parentIds).sort('sortOrder', 'asc')
+            containerRepository
+              .createQuery()
+              .eq('workspaceId', workspaceId)
+              .in('parentId', parentIds)
+              .sort('sortOrder', 'asc')
           )
         )
       : [];
@@ -225,8 +160,13 @@ export async function readPageTree(
 
   const viewsMap = new Map<string, Awaited<ReturnType<typeof dataViewRepository.getByQuery>>[number]>();
   if (allViewIds.length > 0) {
-    const views = await dataViewRepository.getByQuery(dataViewRepository.createQuery().in('id', allViewIds));
-    for (const view of views.filter((candidate) => !candidate.deletedAt)) {
+    const views = await dataViewRepository.getByQuery(
+      dataViewRepository.createQuery().eq('workspaceId', workspaceId).in('id', allViewIds)
+    );
+    for (const view of await filterContainersByGrantForSession(
+      session,
+      views.filter((candidate) => !candidate.deletedAt)
+    )) {
       viewsMap.set(view.id, view);
     }
   }

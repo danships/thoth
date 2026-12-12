@@ -12,7 +12,6 @@ import { backfillWorkspaceQuotaSettings } from './workspace-quota-settings-backf
 import { backfillUploadedFileBillingUser } from './uploaded-file-billing-user-backfill.js';
 import { backfillWebhookDeliveryStatus } from './webhook-delivery-status-backfill.js';
 import { backfillIsPrivateFields } from './is-private-backfill.js';
-import { PAGES_OAUTH_MYSQL_SQL, PAGES_OAUTH_SQLITE_SQL } from './pages-oauth.js';
 
 export const migrations: Migration[] = [
   {
@@ -28,21 +27,6 @@ export const migrations: Migration[] = [
     engine: 'mysql',
     run: async (superSave: SuperSave) => {
       await runMySqlAuthMigration(superSave.getConnection<Pool>(), BETTER_AUTH_MYSQL_SQL);
-    },
-  },
-  {
-    name: 'pages-oauth-tables',
-    engine: 'sqlite',
-    run: async (superSave: SuperSave) => {
-      const database = superSave.getConnection<Database>();
-      database.transaction(() => database.exec(PAGES_OAUTH_SQLITE_SQL))();
-    },
-  },
-  {
-    name: 'pages-oauth-tables',
-    engine: 'mysql',
-    run: async (superSave: SuperSave) => {
-      await runMySqlAuthMigration(superSave.getConnection<Pool>(), PAGES_OAUTH_MYSQL_SQL);
     },
   },
   {

@@ -47,7 +47,7 @@ async function createProtectedPagesHandler({ auth, settings }: PagesOAuth) {
 
       // The verified OAuth grant is independent of request cookies. Look up its live session,
       // client and consent so revocation takes effect even before the signed token expires.
-      const [session, client, consent] = await Promise.all([
+      const [session, client, consents] = await Promise.all([
         adapter.findOne<{ expiresAt: Date }>({
           model: 'session',
           where: [
@@ -56,14 +56,16 @@ async function createProtectedPagesHandler({ auth, settings }: PagesOAuth) {
           ],
         }),
         adapter.findOne<{ disabled?: boolean }>({ model: 'oauthClient', where: [{ field: 'clientId', value: azp }] }),
-        adapter.findOne<{ scopes: string[]; resources?: string[] }>({
+        adapter.findMany<{ scopes: string[]; resources?: string[] }>({
           model: 'oauthConsent',
+          limit: 2,
           where: [
             { field: 'clientId', value: azp },
             { field: 'userId', value: sub },
           ],
         }),
       ]);
+      const consent = consents.length === 1 ? consents[0] : undefined;
       if (
         !session ||
         session.expiresAt <= new Date() ||
