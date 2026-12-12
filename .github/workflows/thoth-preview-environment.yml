@@ -116,7 +116,7 @@ jobs:
           timeout: 120s
           command_timeout: 10m
           script_stop: true
-          script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }} ${{ env.PREVIEW_URL }}
+          script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }}
 
       - name: Wait before deploy retry
         if: steps.check-secrets.outputs.configured == 'true' && steps.deploy-attempt-1.outcome == 'failure'
@@ -136,7 +136,7 @@ jobs:
           timeout: 120s
           command_timeout: 10m
           script_stop: true
-          script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }} ${{ env.PREVIEW_URL }}
+          script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }}
 
       - name: Wait before final deploy retry
         if: steps.check-secrets.outputs.configured == 'true' && steps.deploy-attempt-1.outcome == 'failure' && steps.deploy-attempt-2.outcome == 'failure'
@@ -155,7 +155,7 @@ jobs:
           timeout: 120s
           command_timeout: 10m
           script_stop: true
-          script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }} ${{ env.PREVIEW_URL }}
+          script: deploy ${{ github.event.pull_request.number }} ${{ env.IMAGE }}
 
       - name: Skip deploy (VM secrets not configured)
         if: steps.check-secrets.outputs.configured != 'true'
